@@ -2,7 +2,22 @@ import 'package:flutter/material.dart';
 import '../../../../app/theme/app_theme.dart';
 import '../../../profile/data/models/employee_details_model.dart';
 import '../../../profile/data/services/employee_service.dart';
+import '../../data/services/leave_service.dart';
 import '../widgets/apply_leave_dialog.dart';
+
+class _LeaveOption {
+  final int leaveId;
+  final String leaveName;
+  final bool isLossOfPay;
+  final double? balance;
+
+  const _LeaveOption({
+    required this.leaveId,
+    required this.leaveName,
+    required this.isLossOfPay,
+    this.balance,
+  });
+}
 
 class ApplyLeavePage extends StatefulWidget {
   const ApplyLeavePage({super.key});
@@ -13,7 +28,8 @@ class ApplyLeavePage extends StatefulWidget {
 
 class _ApplyLeavePageState extends State<ApplyLeavePage> {
   final _employeeService = EmployeeService();
-  List<LeaveBalanceItem>? _leaveBalances;
+  final _leaveService = LeaveService();
+  List<_LeaveOption>? _leaveOptions;
   bool _isLoading = true;
 
   @override
@@ -22,20 +38,96 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
     _loadBalances();
   }
 
+  LeaveBalanceItem? _findMatchingBalance(
+    LeaveMasterItem category,
+    List<LeaveBalanceItem> balances,
+  ) {
+    for (final b in balances) {
+      if (b.leaveId > 0 && b.leaveId == category.value) {
+        return b;
+      }
+    }
+    final catExact = category.name.trim().toLowerCase();
+    final catNorm = catExact.replaceAll(RegExp(r'\s*\([^)]*\)'), '').trim();
+    for (final b in balances) {
+      final balExact = b.leaveName.trim().toLowerCase();
+      final balNorm = balExact.replaceAll(RegExp(r'\s*\([^)]*\)'), '').trim();
+      if (balExact == catExact || (balNorm.isNotEmpty && balNorm == catNorm)) {
+        return b;
+      }
+    }
+    return null;
+  }
+
   Future<void> _loadBalances() async {
-    final details = await _employeeService.fetchEmployeeDashboard();
+    final results = await Future.wait([
+      _leaveService.fetchLeaveCategories(),
+      _employeeService.fetchEmployeeDashboard(),
+    ]);
+    final categories = results[0] as List<LeaveMasterItem>;
+    final details = results[1] as EmployeeDetailsModel?;
+    final balances = details?.leaveBalances ?? [];
+
+    final options = <_LeaveOption>[];
+    if (categories.isNotEmpty) {
+      for (final cat in categories) {
+        final match = _findMatchingBalance(cat, balances);
+        final isLop = LeaveBalanceItem(
+          leaveId: cat.value,
+          leaveName: cat.name,
+          closing: 0.0,
+        ).isLossOfPay;
+        options.add(
+          _LeaveOption(
+            leaveId: cat.value,
+            leaveName: cat.name,
+            isLossOfPay: isLop,
+            balance: (isLop || match == null)
+                ? null
+                : (match.closing < 0 ? 0.0 : match.closing),
+          ),
+        );
+      }
+    } else {
+      for (final b in balances) {
+        options.add(
+          _LeaveOption(
+            leaveId: b.leaveId,
+            leaveName: b.leaveName,
+            isLossOfPay: b.isLossOfPay,
+            balance: b.isLossOfPay ? null : (b.closing < 0 ? 0.0 : b.closing),
+          ),
+        );
+      }
+    }
+
     if (mounted) {
       setState(() {
-        _leaveBalances = details?.leaveBalances ?? [];
+        _leaveOptions = options;
         _isLoading = false;
       });
     }
+  }
+
+  String _formatLeaveTitle(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed == trimmed.toUpperCase()) {
+      return trimmed
+          .split(RegExp(r'\s+'))
+          .map((word) {
+            if (word.isEmpty || word.startsWith('(')) return word;
+            return word[0].toUpperCase() + word.substring(1).toLowerCase();
+          })
+          .join(' ');
+    }
+    return trimmed;
   }
 
 
   void _openApplyLeaveModal({
     required String leaveId,
     required String leaveName,
+    double? balance,
   }) {
     showModalBottomSheet<bool>(
       context: context,
@@ -44,6 +136,7 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
       builder: (context) => ApplyLeaveDialog(
         initialLeaveId: leaveId,
         initialLeaveName: leaveName,
+        initialBalance: balance,
       ),
     ).then((result) {
       if (result == true) {
@@ -95,7 +188,7 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
                     child: CircularProgressIndicator(),
                   ),
                 )
-              else if (_leaveBalances == null || _leaveBalances!.isEmpty)
+              else if (_leaveOptions == null || _leaveOptions!.isEmpty)
                 Center(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 40),
@@ -117,7 +210,7 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'No active leave balances were found for your profile.',
+                          'No active leave categories were found for your profile.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
@@ -129,8 +222,8 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
                   ),
                 )
               else
-                ..._leaveBalances!.map((b) {
-                  final nameLower = b.leaveName.toLowerCase();
+                ..._leaveOptions!.map((option) {
+                  final nameLower = option.leaveName.toLowerCase();
                   final isSick = nameLower.contains('sick');
                   final isCasual = nameLower.contains('casual');
                   final icon = isSick
@@ -144,15 +237,17 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
                           ? const Color(0xFF1E88E5)
                           : const Color(0xFF7C3AED));
 
-                  final val = b.closing < 0 ? 0.0 : b.closing;
-                  final balanceText = (val % 1 == 0)
-                      ? '${val.toInt()} ${val == 1 ? "Day" : "Days"}'
-                      : '$val Days';
+                  String? balanceText;
+                  if (option.isLossOfPay) {
+                    balanceText = 'Unpaid';
+                  } else if (option.balance != null) {
+                    final val = option.balance!;
+                    balanceText = (val % 1 == 0)
+                        ? '${val.toInt()} ${val == 1 ? "Day" : "Days"}'
+                        : '$val Days';
+                  }
 
-                  final formattedTitle = b.leaveName.split(' ').map((word) {
-                    if (word.isEmpty) return word;
-                    return word[0].toUpperCase() + word.substring(1).toLowerCase();
-                  }).join(' ');
+                  final formattedTitle = _formatLeaveTitle(option.leaveName);
 
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 14),
@@ -162,8 +257,9 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
                       icon: icon,
                       color: color,
                       onTap: () => _openApplyLeaveModal(
-                        leaveId: b.leaveId.toString(),
+                        leaveId: option.leaveId.toString(),
                         leaveName: formattedTitle,
+                        balance: option.balance,
                       ),
                     ),
                   );
@@ -178,14 +274,14 @@ class _ApplyLeavePageState extends State<ApplyLeavePage> {
 
 class _LeaveCategoryCard extends StatelessWidget {
   final String title;
-  final String balanceText;
+  final String? balanceText;
   final IconData icon;
   final Color color;
   final VoidCallback onTap;
 
   const _LeaveCategoryCard({
     required this.title,
-    required this.balanceText,
+    this.balanceText,
     required this.icon,
     required this.color,
     required this.onTap,
@@ -237,41 +333,43 @@ class _LeaveCategoryCard extends StatelessWidget {
                           color: AppColors.textPrimary,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: color.withValues(alpha: 0.2),
+                      if (balanceText != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: color.withValues(alpha: 0.2),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                'Balance: ',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textSecondary,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                balanceText!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: color,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Text(
-                              'Balance: ',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            Text(
-                              balanceText,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: color,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

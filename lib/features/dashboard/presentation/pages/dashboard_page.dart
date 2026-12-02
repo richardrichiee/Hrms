@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 
 import '../../../../app/theme/app_theme.dart';
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/network/server_health_service.dart';
 import '../../../../core/storage/local_storage_service.dart';
 import '../../../attendance/data/services/attendance_service.dart';
 import '../../../attendance/data/models/attendance_log_model.dart';
@@ -43,6 +44,8 @@ class _DashboardPageState extends State<DashboardPage> {
   final _notificationService = NotificationService();
   final _userRightsService = UserRightsService();
 
+  bool _isInitialLoading = true;
+  String? _initialLoadError;
   bool _isCheckedIn = false;
   bool _isLocationChecking = false;
   String _checkInTime = '--:--';
@@ -133,33 +136,74 @@ class _DashboardPageState extends State<DashboardPage> {
     final effectiveBranchId =
         await LocalStorageService.getEffectiveUserBranchId();
 
-    // 2. Fetch all dashboard data concurrently in parallel using Future.wait
+    // 2. Fetch all dashboard data concurrently in parallel; isolate failures per call
+    Future<T> safeFetch<T>(Future<T> future, T fallback) async {
+      try {
+        return await future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => fallback,
+        );
+      } catch (_) {
+        return fallback;
+      }
+    }
+
     try {
       final results = await Future.wait([
-        _employeeService.fetchEmployeeDashboard(date: formattedDate),
-        _notificationService.fetchNotificationCount(),
-        leaveService.fetchDashboardLeaves(date: formattedDate),
-        _branchService.fetchBranches(),
-        _financialYears.isEmpty
-            ? _financialYearService.fetchFinancialYears()
-            : Future.value(_financialYears),
-        _attendanceService.fetchMonthlyAttendanceLogs(date: formattedDate),
-        _attendanceService.fetchLastAttendance(
-          branchId: punchBranchId,
-          employeeId: empId,
+        safeFetch<EmployeeDetailsModel?>(
+          _employeeService.fetchEmployeeDashboard(date: formattedDate),
+          null,
         ),
-        _attendanceService.fetchHistoryAttendance(
-          branchId: punchBranchId,
-          employeeId: empId,
+        safeFetch<int>(_notificationService.fetchNotificationCount(), 0),
+        safeFetch<List<dynamic>>(
+          leaveService.fetchDashboardLeaves(date: formattedDate),
+          <dynamic>[],
         ),
-        leaveService.fetchLeaveApplications(),
-        _userRightsService.fetchUserRights(
-          menuCode: 19,
-          branchId: effectiveBranchId,
+        safeFetch<List<BranchModel>>(
+          _branchService.fetchBranches(allowCacheFallback: false),
+          <BranchModel>[],
         ),
-        _userRightsService.fetchUserRights(
-          menuCode: 15,
-          branchId: effectiveBranchId,
+        safeFetch<List<FinancialYearModel>>(
+          _financialYears.isEmpty
+              ? _financialYearService.fetchFinancialYears()
+              : Future.value(_financialYears),
+          _financialYears,
+        ),
+        safeFetch<List<AttendanceLogModel>>(
+          _attendanceService.fetchMonthlyAttendanceLogs(date: formattedDate),
+          <AttendanceLogModel>[],
+        ),
+        safeFetch<LastAttendanceModel?>(
+          _attendanceService.fetchLastAttendance(
+            branchId: punchBranchId,
+            employeeId: empId,
+          ),
+          null,
+        ),
+        safeFetch<List<LastAttendanceModel>>(
+          _attendanceService.fetchHistoryAttendance(
+            branchId: punchBranchId,
+            employeeId: empId,
+          ),
+          <LastAttendanceModel>[],
+        ),
+        safeFetch<List<LeaveApplicationModel>>(
+          leaveService.fetchLeaveApplications(),
+          <LeaveApplicationModel>[],
+        ),
+        safeFetch<UserRightsModel>(
+          _userRightsService.fetchUserRights(
+            menuCode: 19,
+            branchId: effectiveBranchId,
+          ),
+          UserRightsModel.noAccess(),
+        ),
+        safeFetch<UserRightsModel>(
+          _userRightsService.fetchUserRights(
+            menuCode: 15,
+            branchId: effectiveBranchId,
+          ),
+          UserRightsModel.noAccess(),
         ),
       ]);
 
@@ -186,7 +230,31 @@ class _DashboardPageState extends State<DashboardPage> {
           ? results[10] as UserRightsModel
           : UserRightsModel.noAccess();
 
-      final currentUserName = (employeeDetails != null && employeeDetails.name.isNotEmpty)
+      // If no core live server data arrived, verify whether server/internet is unreachable
+      if (employeeDetails == null && branches.isEmpty) {
+        final health = await ServerHealthService.checkServerReachable();
+        if (!mounted) return;
+        if (!health.isReachable) {
+          if (_isInitialLoading) {
+            setState(() {
+              _initialLoadError = health.message;
+              _isInitialLoading = false;
+            });
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(health.message),
+                backgroundColor: AppColors.error,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+          return;
+        }
+      }
+
+      final currentUserName =
+          (employeeDetails != null && employeeDetails.name.isNotEmpty)
           ? employeeDetails.name
           : (user?.userName ?? '');
 
@@ -223,12 +291,14 @@ class _DashboardPageState extends State<DashboardPage> {
       // Calculate days taken in the selected month for a given leave type.
       double calculateTakenThisMonth(String leaveName) {
         final target = leaveName.trim().toLowerCase();
-        return myApprovedLeavesThisMonth.where((app) {
-          final appName = app.leaveName.trim().toLowerCase();
-          return appName == target ||
-              appName.contains(target) ||
-              target.contains(appName);
-        }).fold(0.0, (sum, app) => sum + app.noOfLeaves);
+        return myApprovedLeavesThisMonth
+            .where((app) {
+              final appName = app.leaveName.trim().toLowerCase();
+              return appName == target ||
+                  appName.contains(target) ||
+                  target.contains(appName);
+            })
+            .fold(0.0, (sum, app) => sum + app.noOfLeaves);
       }
 
       final double dynamicLeavesThisMonth = myApprovedLeavesThisMonth.fold(
@@ -236,8 +306,10 @@ class _DashboardPageState extends State<DashboardPage> {
         (sum, app) => sum + app.noOfLeaves,
       );
 
-      final serverLeaves = (employeeDetails?.noOfLeavesForTheMonth ?? 0).toDouble();
-      final finalLeavesCount = (dynamicLeavesThisMonth > 0 &&
+      final serverLeaves = (employeeDetails?.noOfLeavesForTheMonth ?? 0)
+          .toDouble();
+      final finalLeavesCount =
+          (dynamicLeavesThisMonth > 0 &&
               (serverLeaves == 0 ||
                   (serverLeaves % 1 == 0 && dynamicLeavesThisMonth % 1 != 0) ||
                   dynamicLeavesThisMonth > serverLeaves))
@@ -264,8 +336,9 @@ class _DashboardPageState extends State<DashboardPage> {
           colorIdx++;
 
           final taken = calculateTakenThisMonth(name);
-          final balance =
-              (bal.isLossOfPay || bal.closing < 0) ? 0.0 : bal.closing;
+          final balance = (bal.isLossOfPay || bal.closing < 0)
+              ? 0.0
+              : bal.closing;
           final total = bal.isLossOfPay ? 0.0 : (balance + taken);
 
           summaryItems.add(
@@ -319,7 +392,9 @@ class _DashboardPageState extends State<DashboardPage> {
             ? _userName[0].toUpperCase()
             : 'U';
 
-        _branches = branches;
+        if (branches.isNotEmpty) {
+          _branches = branches;
+        }
         if (savedBranchId != null && _branches.isNotEmpty) {
           _selectedBranch = _branches.firstWhere(
             (b) => b.value == savedBranchId,
@@ -449,8 +524,15 @@ class _DashboardPageState extends State<DashboardPage> {
 
         // Apply first check-in and last check-out from today's history
         _applyAttendanceFromHistory(historyAttendance, lastAttendance);
+        _initialLoadError = null;
+        _isInitialLoading = false;
       });
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (mounted && _isInitialLoading) {
+        setState(() => _isInitialLoading = false);
+      }
+    }
   }
 
   void _applyAttendanceFromHistory(
@@ -699,7 +781,28 @@ class _DashboardPageState extends State<DashboardPage> {
           await LocalStorageService.getSelectedBranchId() ??
           _selectedBranch?.value ??
           1;
-      final cachedBranches = await LocalStorageService.getBranches();
+
+      // Always fetch latest branch configuration live from server (no cache fallback)
+      final liveBranches = await _branchService.fetchBranches(
+        allowCacheFallback: false,
+      );
+      if (mounted && liveBranches.isNotEmpty) {
+        _branches = liveBranches;
+      }
+
+      if (!canPunchAnywhere && liveBranches.isEmpty) {
+        debugPrint('❌ [CheckIn Error] Could not fetch live branch configuration.');
+        if (!mounted) return;
+        _showLocationDialog(
+          title: 'Unable to Verify Branch',
+          message:
+              'Could not fetch the latest branch location settings from the server. Please check your internet connection and try again.',
+          icon: Icons.cloud_off_rounded,
+          iconColor: Colors.orange,
+        );
+        return;
+      }
+
       final homeBranchId = (user.branchId > 0)
           ? user.branchId
           : effectiveHomeBranchId;
@@ -708,24 +811,19 @@ class _DashboardPageState extends State<DashboardPage> {
           : homeBranchId;
 
       BranchModel? branch;
-      if (cachedBranches.isNotEmpty) {
+      if (liveBranches.isNotEmpty) {
         try {
-          branch = cachedBranches.firstWhere((b) => b.value == punchBranchId);
+          branch = liveBranches.firstWhere((b) => b.value == punchBranchId);
         } catch (_) {
           try {
-            branch = cachedBranches.firstWhere((b) => b.value == homeBranchId);
+            branch = liveBranches.firstWhere((b) => b.value == homeBranchId);
           } catch (_) {
-            branch = _selectedBranch;
+            branch = canPunchAnywhere ? _selectedBranch : null;
           }
         }
+      } else if (canPunchAnywhere) {
+        branch = _selectedBranch;
       }
-
-      branch ??= (cachedBranches.isNotEmpty
-          ? cachedBranches.firstWhere(
-              (b) => b.value == homeBranchId,
-              orElse: () => cachedBranches.first,
-            )
-          : _selectedBranch);
 
       debugPrint(
         '[CheckIn] Target Punch Branch: ${branch?.name} (ID: ${branch?.id}, Value: ${branch?.value})',
@@ -745,7 +843,8 @@ class _DashboardPageState extends State<DashboardPage> {
             branch.longitude == null ||
             branch.latitude == 0.0 ||
             branch.longitude == 0.0 ||
-            branch.radius == null) {
+            branch.radius == null ||
+            branch.radius! <= 0) {
           debugPrint('❌ [CheckIn Error] Branch location is NOT configured!');
           if (!mounted) return;
           _showLocationDialog(
@@ -820,77 +919,48 @@ class _DashboardPageState extends State<DashboardPage> {
                 'Location permissions are permanently denied. Please enable them in your device settings to check in or out.',
             icon: Icons.settings_rounded,
             iconColor: AppColors.error,
+            actionLabel: 'Open Settings',
+            onAction: () => Geolocator.openAppSettings(),
           );
           return;
         }
 
-        debugPrint('[CheckIn] Acquiring GPS location...');
         try {
-          // 1. Allow GPS up to 8s to lock onto satellites during cold app starts
-          position = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.medium,
-              timeLimit: Duration(seconds: 8),
-            ),
-          );
-        } catch (gpsErr) {
-          debugPrint(
-            '[CheckIn] Primary GPS lock timed out/failed ($gpsErr). Checking lastKnownPosition...',
-          );
-          // 2. Only use lastKnownPosition if fresh (< 120s old). Never trust stale locations!
-          final lastKnown = await Geolocator.getLastKnownPosition();
-          if (lastKnown != null) {
-            final age = DateTime.now()
-                .difference(lastKnown.timestamp)
-                .inSeconds
-                .abs();
-            if (age < 120) {
-              position = lastKnown;
-              debugPrint(
-                '[CheckIn] Using fresh lastKnownPosition (age: ${age}s)',
-              );
-            }
+          final accuracyStatus = await Geolocator.getLocationAccuracy();
+          debugPrint('[CheckIn] OS LocationAccuracyStatus: $accuracyStatus');
+          if (accuracyStatus == LocationAccuracyStatus.reduced) {
+            if (!mounted) return;
+            _showLocationDialog(
+              title: 'Precise Location Required',
+              message:
+                  'Approximate location is currently enabled. Please turn on Precise Location for Ally One HR in device settings to check in or out.',
+              icon: Icons.gps_off_rounded,
+              iconColor: Colors.orange,
+              actionLabel: 'Open Settings',
+              onAction: () => Geolocator.openAppSettings(),
+            );
+            return;
           }
-
-          // 3. If stale or null, retry with low/balanced accuracy for 5 seconds
-          if (position == null) {
-            try {
-              debugPrint('[CheckIn] Retrying with low accuracy for 5s...');
-              position = await Geolocator.getCurrentPosition(
-                locationSettings: const LocationSettings(
-                  accuracy: LocationAccuracy.low,
-                  timeLimit: Duration(seconds: 5),
-                ),
-              );
-            } catch (_) {}
-          }
-
-          // 4. Last resort fallback
-          position ??= lastKnown;
+        } catch (e) {
+          debugPrint('[CheckIn] getLocationAccuracy check skipped: $e');
         }
+
+        debugPrint('[CheckIn] Acquiring high-precision GPS location...');
+        position = await _acquireGeofencePosition(branch);
 
         if (position == null) {
           debugPrint('❌ [CheckIn Error] Unable to acquire device GPS position');
           throw TimeoutException(
-            'Unable to acquire current location. Please ensure GPS is enabled and try again.',
+            'Unable to acquire an accurate GPS location. Please ensure GPS is enabled and try again.',
           );
         }
 
         debugPrint(
           '📍 [CheckIn] Device GPS: Lat: ${position.latitude}, Lng: ${position.longitude}, Accuracy: ${position.accuracy}m',
         );
-        final distance = Geolocator.distanceBetween(
-          position.latitude,
-          position.longitude,
-          branch.latitude!,
-          branch.longitude!,
-        );
-
-        // Account for realistic mobile device indoor GPS accuracy margin (up to 30m)
-        final tolerance = position.accuracy.clamp(0.0, 30.0);
-        final effectiveDistance = (distance - tolerance) > 0
-            ? (distance - tolerance)
-            : 0.0;
+        final distance = _branchDistanceMeters(position, branch);
+        final tolerance = _branchAccuracyTolerance(position);
+        final effectiveDistance = _effectiveBranchDistance(position, branch);
 
         debugPrint(
           '[CheckIn] Distance to branch: ${distance.toStringAsFixed(2)}m',
@@ -903,13 +973,31 @@ class _DashboardPageState extends State<DashboardPage> {
         );
 
         if (effectiveDistance > branch.radius!) {
+          final locationDebugInfo = _formatLocationDebugInfo(position, branch);
+
+          if (position.accuracy > 100.0) {
+            debugPrint(
+              '⚠️ [CheckIn Warning] Weak GPS signal (±${position.accuracy.toStringAsFixed(0)}m) while distance=${distance.toStringAsFixed(0)}m',
+            );
+            if (!mounted) return;
+            _showLocationDialog(
+              title: 'Weak GPS Signal',
+              message:
+                  'Your current GPS accuracy is low (±${position.accuracy.round()}m), which can cause false location errors indoors. Please move closer to a window or open area and try again.\n\n$locationDebugInfo',
+              icon: Icons.gps_not_fixed_rounded,
+              iconColor: Colors.orange,
+            );
+            return;
+          }
+
           debugPrint(
             '❌ [CheckIn Error] Outside branch area! (${distance.toStringAsFixed(0)}m away, radius: ${branch.radius}m)',
           );
           if (!mounted) return;
           _showLocationDialog(
             title: 'Outside Branch Area',
-            message: 'You are outside the branch area.',
+            message:
+                'You are outside ${branch.name}.\n\n$locationDebugInfo',
             icon: Icons.wrong_location_rounded,
             iconColor: AppColors.error,
           );
@@ -935,13 +1023,11 @@ class _DashboardPageState extends State<DashboardPage> {
               try {
                 position = await Geolocator.getCurrentPosition(
                   locationSettings: const LocationSettings(
-                    accuracy: LocationAccuracy.medium,
-                    timeLimit: Duration(seconds: 5),
+                    accuracy: LocationAccuracy.high,
+                    timeLimit: Duration(seconds: 8),
                   ),
                 );
-              } catch (_) {
-                position = await Geolocator.getLastKnownPosition();
-              }
+              } catch (_) {}
             }
           }
           if (position != null) {
@@ -959,6 +1045,31 @@ class _DashboardPageState extends State<DashboardPage> {
       }
 
       if (!mounted) return;
+      final empId = user.employeeId;
+      final branchId = branch.id;
+      final branchName = branch.name;
+
+      // Refresh live check-in/out status from server right before punching
+      try {
+        final punchStatusResults = await Future.wait([
+          _attendanceService.fetchLastAttendance(
+            branchId: branchId,
+            employeeId: empId,
+          ),
+          _attendanceService.fetchHistoryAttendance(
+            branchId: branchId,
+            employeeId: empId,
+          ),
+        ]);
+        final freshLast = punchStatusResults[0] as LastAttendanceModel?;
+        final freshHistory = punchStatusResults[1] as List<LastAttendanceModel>;
+        if (!mounted) return;
+        if (freshHistory.isNotEmpty ||
+            (freshLast != null && freshLast.inOutTime.isNotEmpty)) {
+          _applyAttendanceFromHistory(freshHistory, freshLast);
+        }
+      } catch (_) {}
+
       final now = DateTime.now();
       final timeStr =
           "${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}";
@@ -968,10 +1079,7 @@ class _DashboardPageState extends State<DashboardPage> {
         timeFlag: newFlag,
       ).formattedTime;
       final dateFormatted = DateFormat('dd/MM/yyyy').format(now);
-      final empId = user.employeeId;
       final accessPoint = await LocalStorageService.getAccessPoint() ?? '';
-      final branchId = branch.id;
-      final branchName = branch.name;
 
       debugPrint('[CheckIn] Access Point: $accessPoint');
       debugPrint(
@@ -990,21 +1098,21 @@ class _DashboardPageState extends State<DashboardPage> {
 
       final reason = newFlag == 0 ? 'Mobile Check In' : 'Mobile Check Out';
 
-      print(
+      debugPrint(
         '======================================================================',
       );
-      print('📌 [CHECK IN / PUNCH ACTION TRIGGERED]');
-      print('⏰ Punch Time   : $timeStr');
-      print(
+      debugPrint('📌 [CHECK IN / PUNCH ACTION TRIGGERED]');
+      debugPrint('⏰ Punch Time   : $timeStr');
+      debugPrint(
         '🏷️ Punch Flag   : $newFlag (${newFlag == 0 ? "CHECK IN" : "CHECK OUT"})',
       );
-      print('📍 Device Lat   : ${position?.latitude}');
-      print('📍 Device Long  : ${position?.longitude}');
-      print('🏢 Branch       : $branchName (ID: $branchId)');
-      print('👤 Employee ID  : $empId (User: ${user.userName})');
-      print('📝 Punch Reason : $reason');
-      print('🌐 Anywhere Mode: $canPunchAnywhere');
-      print(
+      debugPrint('📍 Device Lat   : ${position?.latitude}');
+      debugPrint('📍 Device Long  : ${position?.longitude}');
+      debugPrint('🏢 Branch       : $branchName (ID: $branchId)');
+      debugPrint('👤 Employee ID  : $empId (User: ${user.userName})');
+      debugPrint('📝 Punch Reason : $reason');
+      debugPrint('🌐 Anywhere Mode: $canPunchAnywhere');
+      debugPrint(
         '======================================================================',
       );
 
@@ -1024,7 +1132,7 @@ class _DashboardPageState extends State<DashboardPage> {
         longitude: position?.longitude,
       );
 
-      print(
+      debugPrint(
         '🏁 [CHECK IN RESULT]: Success=${saveResult.success} | Error="${saveResult.errorMessage}"',
       );
 
@@ -1088,25 +1196,21 @@ class _DashboardPageState extends State<DashboardPage> {
       });
 
       final successText = _isCheckedIn
-          ? 'Checked in successfully!'
-          : 'Checked out successfully!';
+          ? 'Checked in successfully at $branchName!'
+          : 'Checked out successfully at $branchName!';
+      final locationDebugInfo = _formatLocationDebugInfo(
+        position,
+        branch,
+        canPunchAnywhere: canPunchAnywhere,
+      );
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(
-                Icons.check_circle_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Expanded(child: Text(successText)),
-            ],
-          ),
-          backgroundColor: AppColors.success,
-          behavior: SnackBarBehavior.floating,
-        ),
+      _showLocationDialog(
+        title: _isCheckedIn
+            ? 'Checked In Successfully'
+            : 'Checked Out Successfully',
+        message: '$successText\n\n$locationDebugInfo',
+        icon: Icons.check_circle_rounded,
+        iconColor: AppColors.success,
       );
 
       // 2. Fetch latest attendance & monthly logs from server to guarantee sync
@@ -1128,6 +1232,155 @@ class _DashboardPageState extends State<DashboardPage> {
         setState(() => _isLocationChecking = false);
       }
     }
+  }
+
+  static const double _maxGpsToleranceMeters = 5.0;
+
+  double _branchDistanceMeters(Position pos, BranchModel branch) {
+    return Geolocator.distanceBetween(
+      pos.latitude,
+      pos.longitude,
+      branch.latitude!,
+      branch.longitude!,
+    );
+  }
+
+  double _branchAccuracyTolerance(Position pos) {
+    return pos.accuracy.clamp(0.0, _maxGpsToleranceMeters);
+  }
+
+  double _effectiveBranchDistance(Position pos, BranchModel branch) {
+    final distance = _branchDistanceMeters(pos, branch);
+    final tolerance = _branchAccuracyTolerance(pos);
+    return (distance - tolerance) > 0 ? (distance - tolerance) : 0.0;
+  }
+
+  String _formatLocationDebugInfo(
+    Position? position,
+    BranchModel branch, {
+    bool canPunchAnywhere = false,
+  }) {
+    if (position == null) {
+      return 'Your Lat, Lng: Unavailable';
+    }
+    final currentLatLng =
+        '${position.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}';
+    if (canPunchAnywhere ||
+        branch.latitude == null ||
+        branch.longitude == null ||
+        branch.latitude == 0.0 ||
+        branch.longitude == 0.0 ||
+        branch.radius == null) {
+      return 'GPS Accuracy: ±${position.accuracy.round()}m\n'
+          'Your Lat, Lng: $currentLatLng';
+    }
+    final distance = _branchDistanceMeters(position, branch);
+    final branchLatLng =
+        '${branch.latitude!.toStringAsFixed(6)}, ${branch.longitude!.toStringAsFixed(6)}';
+    return 'Distance: ${distance.round()}m (Allowed: ${branch.radius!.round()}m, GPS Accuracy: ±${position.accuracy.round()}m)\n'
+        'Your Lat, Lng: $currentLatLng\n'
+        'Branch Lat, Lng: $branchLatLng';
+  }
+
+  bool _isBetterFix(Position candidate, Position current, BranchModel branch) {
+    final radius = branch.radius!;
+    final candPasses =
+        _effectiveBranchDistance(candidate, branch) <= radius &&
+        candidate.accuracy <= 65.0;
+    final currPasses =
+        _effectiveBranchDistance(current, branch) <= radius &&
+        current.accuracy <= 65.0;
+    if (candPasses != currPasses) return candPasses;
+    if (candidate.accuracy > 0 && candidate.accuracy < current.accuracy) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isFreshFix(Position pos) {
+    final ageSeconds = DateTime.now().difference(pos.timestamp).inSeconds.abs();
+    return ageSeconds <= 15;
+  }
+
+  Future<Position?> _acquireGeofencePosition(BranchModel branch) async {
+    Position? initial;
+
+    try {
+      final candidate = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+      if (_isFreshFix(candidate)) {
+        initial = candidate;
+      } else {
+        debugPrint(
+          '[CheckIn] Initial fix differs from device clock (${DateTime.now().difference(candidate.timestamp).inSeconds.abs()}s); verifying via live stream...',
+        );
+      }
+    } catch (gpsErr) {
+      debugPrint('[CheckIn] Best GPS attempt failed/timed out: $gpsErr');
+    }
+
+    final radius = branch.radius!;
+    if (initial != null &&
+        _effectiveBranchDistance(initial, branch) <= radius &&
+        initial.accuracy <= 65.0) {
+      return initial;
+    }
+
+    // If no confirmed fresh position yet, or outside radius with rough GPS accuracy, listen on live stream
+    final needsRefinement =
+        initial == null ||
+        (_effectiveBranchDistance(initial, branch) > radius &&
+            initial.accuracy > 25.0);
+    if (!needsRefinement) {
+      return initial;
+    }
+
+    debugPrint(
+      '[CheckIn] Acquiring/refining live GPS via stream (initial acc: ${initial?.accuracy}m)...',
+    );
+    final completer = Completer<Position?>();
+    Position? best = initial;
+    StreamSubscription<Position>? sub;
+    Timer? timer;
+
+    void finish() {
+      timer?.cancel();
+      sub?.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(best);
+      }
+    }
+
+    timer = Timer(const Duration(seconds: 7), finish);
+    try {
+      sub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
+        ),
+      ).listen(
+        (pos) {
+          if (best == null || _isBetterFix(pos, best!, branch)) {
+            best = pos;
+          }
+          if (_effectiveBranchDistance(pos, branch) <= radius &&
+              pos.accuracy <= 65.0) {
+            finish();
+          }
+        },
+        onError: (_) => finish(),
+        onDone: finish,
+        cancelOnError: true,
+      );
+    } catch (_) {
+      finish();
+    }
+
+    return completer.future;
   }
 
   void _showLocationDialog({
@@ -1164,7 +1417,7 @@ class _DashboardPageState extends State<DashboardPage> {
             ),
           ],
         ),
-        content: Text(
+        content: SelectableText(
           message,
           style: const TextStyle(fontSize: 14, height: 1.4),
         ),
@@ -1920,9 +2173,92 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
         ),
       ),
-      body: RefreshIndicator(
-        onRefresh: _loadInitialData,
-        child: SingleChildScrollView(
+      body: _isInitialLoading
+          ? const Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircularProgressIndicator(color: AppColors.primary),
+                  SizedBox(height: 14),
+                  Text(
+                    'Loading dashboard...',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : _initialLoadError != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: AppColors.error.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.cloud_off_rounded,
+                        size: 42,
+                        color: AppColors.error,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Unable to Connect',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _initialLoadError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        height: 1.45,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _isInitialLoading = true;
+                          _initialLoadError = null;
+                        });
+                        _loadInitialData();
+                      },
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Retry'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadInitialData,
+              child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

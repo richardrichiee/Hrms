@@ -6,12 +6,14 @@ class AccessPointResult {
   final bool isSuccess;
   final String? accessPoint;
   final String? companyImageUrl;
+  final String? baseUrl;
   final String? errorMessage;
 
   AccessPointResult({
     required this.isSuccess,
     this.accessPoint,
     this.companyImageUrl,
+    this.baseUrl,
     this.errorMessage,
   });
 }
@@ -55,11 +57,24 @@ class AccessPointService {
           final firstItem = (data['value'] as List).first;
           final accessPoint = firstItem['AccessPoint'] as String?;
           final companyImageUrl = firstItem['CompanyImageUrl'] as String?;
+          final rawBaseUrl = firstItem['BaseUrl'] ??
+              firstItem['baseUrl'] ??
+              firstItem['BaseURL'];
+          final baseUrlStr = rawBaseUrl?.toString().trim();
+          final normalizedBaseUrl =
+              (baseUrlStr != null && baseUrlStr.isNotEmpty)
+                  ? AppUrls.normalizeBaseUrl(baseUrlStr)
+                  : null;
 
           if (accessPoint != null && accessPoint.isNotEmpty) {
             final oldAccessPoint = await LocalStorageService.getAccessPoint();
-            if (oldAccessPoint != null &&
-                oldAccessPoint.toLowerCase() != accessPoint.toLowerCase()) {
+            final oldBaseUrl = await LocalStorageService.getBaseUrl();
+            final accessPointChanged = oldAccessPoint != null &&
+                oldAccessPoint.toLowerCase() != accessPoint.toLowerCase();
+            final baseUrlChanged = normalizedBaseUrl != null &&
+                oldBaseUrl != null &&
+                oldBaseUrl.toLowerCase() != normalizedBaseUrl.toLowerCase();
+            if (accessPointChanged || baseUrlChanged) {
               await LocalStorageService.clearUserSession();
               await LocalStorageService.clearBiometricCredentials();
             }
@@ -69,11 +84,17 @@ class AccessPointService {
             if (companyImageUrl != null && companyImageUrl.isNotEmpty) {
               await LocalStorageService.saveCompanyImageUrl(companyImageUrl);
             }
+            if (normalizedBaseUrl != null) {
+              await LocalStorageService.saveBaseUrl(normalizedBaseUrl);
+            } else {
+              await LocalStorageService.clearBaseUrl();
+            }
 
             return AccessPointResult(
               isSuccess: true,
               accessPoint: accessPoint,
               companyImageUrl: companyImageUrl,
+              baseUrl: normalizedBaseUrl ?? AppUrls.baseUrl,
             );
           }
         }

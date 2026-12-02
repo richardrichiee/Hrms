@@ -1,16 +1,41 @@
 import 'package:intl/intl.dart';
 
 class AppUrls {
-  static const String baseUrl = 'http://122.165.40.92/CryptoneHRMAPI/';
+  static const String defaultBaseUrl = 'http://122.165.40.92/CryptoneHRMAPI/';
+  static String _baseUrl = defaultBaseUrl;
+
+  /// Active API base URL (defaults to [defaultBaseUrl] until updated from
+  /// the GetaccessPoint response or restored from local storage).
+  static String get baseUrl => _baseUrl;
+
+  /// Normalizes [url] by trimming whitespace and ensuring a trailing slash,
+  /// falling back to [defaultBaseUrl] when null or empty.
+  static String normalizeBaseUrl(String? url) {
+    final trimmed = url?.trim() ?? '';
+    if (trimmed.isEmpty) return defaultBaseUrl;
+    return trimmed.endsWith('/') ? trimmed : '$trimmed/';
+  }
+
+  /// Sets the active [baseUrl] for all subsequent API requests.
+  static void setBaseUrl(String? url) {
+    _baseUrl = normalizeBaseUrl(url);
+  }
+
+  /// Resets the active [baseUrl] back to [defaultBaseUrl].
+  static void resetBaseUrl() {
+    _baseUrl = defaultBaseUrl;
+  }
 
   static String get timestamp {
     return DateTime.now().millisecondsSinceEpoch.toString();
   }
 
   /// Endpoint: /api/HRM/Mobile/v1/GetaccessPoint/{accessID}/{timeStamp}
+  /// Always uses [defaultBaseUrl] so resolving or switching Access ID never
+  /// depends on a previously selected tenant's base URL.
   static String getAccessPointUrl(String accessID) {
     final time = timestamp;
-    return '${baseUrl}api/HRM/Mobile/v1/GetaccessPoint/$accessID/$time';
+    return '${defaultBaseUrl}api/HRM/Mobile/v1/GetaccessPoint/$accessID/$time';
   }
 
   /// Endpoint: /api/HRM/Mobile/v1/Login/{accessPoint}/{timeStamp}/{LoginID}/{password}
@@ -230,6 +255,12 @@ class AppUrls {
   static String getClaimMasterUrl({required String accessPoint}) {
     final time = timestamp;
     return '${baseUrl}api/HRM/General/v1/RetrieveDataTable_GeneralDetails/$accessPoint/$time?iD=0&param=ClaimMaster';
+  }
+
+  /// Endpoint: GET /api/HRM/General/v1/RetrieveDataTable_GeneralDetails/{accessPoint}/{timeStamp}?iD=0&param=leavemaster
+  static String getLeaveMasterUrl({required String accessPoint}) {
+    final time = timestamp;
+    return '${baseUrl}api/HRM/General/v1/RetrieveDataTable_GeneralDetails/$accessPoint/$time?iD=0&param=leavemaster';
   }
 
   /// Endpoint: POST /api/HRM/LeaveApplication/v1/EmpSearch/{timeStamp}/{accessPoint}

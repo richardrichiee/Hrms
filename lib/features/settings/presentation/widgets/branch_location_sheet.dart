@@ -183,9 +183,26 @@ class _BranchLocationSheetState extends State<BranchLocationSheet> {
         return;
       }
 
+      try {
+        final accuracyStatus = await Geolocator.getLocationAccuracy();
+        if (accuracyStatus == LocationAccuracyStatus.reduced) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Please enable Precise Location in device settings before saving branch coordinates.',
+              ),
+              backgroundColor: Colors.orange,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+      } catch (_) {}
+
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+          accuracy: LocationAccuracy.best,
           timeLimit: Duration(seconds: 15),
         ),
       );
@@ -239,11 +256,13 @@ class _BranchLocationSheetState extends State<BranchLocationSheet> {
 
     setState(() => _isSaving = true);
     try {
+      final effectiveRadius =
+          (branch.radius != null && branch.radius! > 0) ? branch.radius! : 100.0;
       final success = await _branchService.saveBranchLocation(
         branchId: branch.value,
         latitude: lat,
         longitude: lng,
-        radius: branch.radius ?? 100.0,
+        radius: effectiveRadius,
       );
 
       if (!mounted) return;
@@ -254,7 +273,7 @@ class _BranchLocationSheetState extends State<BranchLocationSheet> {
           name: branch.name,
           latitude: lat,
           longitude: lng,
-          radius: branch.radius ?? 100.0,
+          radius: effectiveRadius,
         );
 
         // Update local cached branch list

@@ -1,17 +1,17 @@
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../network/app_urls.dart';
 import '../../features/auth/data/models/user_model.dart';
 import '../../features/dashboard/data/models/branch_model.dart';
 import '../../features/attendance/data/models/last_attendance_model.dart';
 
 class LocalStorageService {
   static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(
-      resetOnError: true,
-    ),
+    aOptions: AndroidOptions(resetOnError: true),
   );
 
+  static const String keyBaseUrl = 'key_base_url';
   static const String keyAccessPoint = 'key_access_point';
   static const String keyAccessId = 'key_access_id';
   static const String keyUserData = 'key_user_data';
@@ -27,6 +27,58 @@ class LocalStorageService {
   static Future<void> init() async {
     try {
       _prefs = await SharedPreferences.getInstance();
+      final savedBaseUrl =
+          _prefs?.getString(keyBaseUrl) ?? await _storage.read(key: keyBaseUrl);
+      if (savedBaseUrl != null && savedBaseUrl.trim().isNotEmpty) {
+        AppUrls.setBaseUrl(savedBaseUrl);
+      } else {
+        AppUrls.resetBaseUrl();
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> saveBaseUrl(String? baseUrl) async {
+    final trimmed = baseUrl?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      await clearBaseUrl();
+      return;
+    }
+    final normalized = AppUrls.normalizeBaseUrl(trimmed);
+    AppUrls.setBaseUrl(normalized);
+    try {
+      final prefs = await _getPrefs();
+      await prefs.setString(keyBaseUrl, normalized);
+      await _storage.write(key: keyBaseUrl, value: normalized);
+    } catch (_) {}
+  }
+
+  static Future<String?> getBaseUrl() async {
+    try {
+      final prefs = await _getPrefs();
+      final val = prefs.getString(keyBaseUrl);
+      if (val != null && val.trim().isNotEmpty) {
+        final normalized = AppUrls.normalizeBaseUrl(val);
+        AppUrls.setBaseUrl(normalized);
+        return normalized;
+      }
+      final secureVal = await _storage.read(key: keyBaseUrl);
+      if (secureVal != null && secureVal.trim().isNotEmpty) {
+        final normalized = AppUrls.normalizeBaseUrl(secureVal);
+        AppUrls.setBaseUrl(normalized);
+        return normalized;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> clearBaseUrl() async {
+    AppUrls.resetBaseUrl();
+    try {
+      final prefs = await _getPrefs();
+      await prefs.remove(keyBaseUrl);
+      await _storage.delete(key: keyBaseUrl);
     } catch (_) {}
   }
 
@@ -92,7 +144,8 @@ class LocalStorageService {
   static const String keyBranchStartTime = 'key_branch_start_time';
   static const String keyBranchEndTime = 'key_branch_end_time';
   static const String keySessionPassword = 'key_session_password';
-  static const String keyPendingLeaveCancellationKeys = 'key_pending_leave_cancellation_keys';
+  static const String keyPendingLeaveCancellationKeys =
+      'key_pending_leave_cancellation_keys';
 
   static Future<void> saveUser(UserModel user) async {
     try {
@@ -118,7 +171,10 @@ class LocalStorageService {
       }
       await _storage.write(key: keyUserData, value: userJson);
       await _storage.write(key: keyIsLoggedIn, value: 'true');
-      await _storage.write(key: keyBranchStartTime, value: user.branchStartTime);
+      await _storage.write(
+        key: keyBranchStartTime,
+        value: user.branchStartTime,
+      );
       await _storage.write(key: keyBranchEndTime, value: user.branchEndTime);
     } catch (_) {}
   }
@@ -157,7 +213,10 @@ class LocalStorageService {
     try {
       final prefs = await _getPrefs();
       await prefs.setInt(keyOnlinePunchAnywhere, value);
-      await _storage.write(key: keyOnlinePunchAnywhere, value: value.toString());
+      await _storage.write(
+        key: keyOnlinePunchAnywhere,
+        value: value.toString(),
+      );
     } catch (_) {}
   }
 
@@ -248,7 +307,7 @@ class LocalStorageService {
   }
 
   static Future<({String loginId, String password})?>
-      getBiometricCredentials() async {
+  getBiometricCredentials() async {
     try {
       final loginId = await _storage.read(key: keyBiometricLoginId);
       final password = await _storage.read(key: keyBiometricPassword);
@@ -451,10 +510,7 @@ class LocalStorageService {
         final status = prefs.getString('${keyLastPunchStatus}_$suffix');
         final time = prefs.getString('${keyLastPunchTime}_$suffix');
         if (status != null && time != null) {
-          return {
-            'status': status,
-            'time': time,
-          };
+          return {'status': status, 'time': time};
         }
       }
     } catch (_) {}
@@ -489,7 +545,8 @@ class LocalStorageService {
       final newPunch = {
         'InOutTime': time,
         'TimeFlag': status.toUpperCase() == 'IN' ? 0 : 1,
-        'Reason': reason ??
+        'Reason':
+            reason ??
             (status.toUpperCase() == 'IN'
                 ? 'Mobile Check In'
                 : 'Mobile Check Out'),
@@ -500,7 +557,9 @@ class LocalStorageService {
 
       await prefs.setString('${keyTodayPunchDate}_$suffix', todayStr);
       await prefs.setString(
-          '${keyTodayPunchHistory}_$suffix', jsonEncode(punchList));
+        '${keyTodayPunchHistory}_$suffix',
+        jsonEncode(punchList),
+      );
 
       // Also synchronize keyLastPunch for backwards compatibility
       await prefs.setString('${keyLastPunchDate}_$suffix', todayStr);
@@ -509,8 +568,9 @@ class LocalStorageService {
     } catch (_) {}
   }
 
-  static Future<List<LastAttendanceModel>> getTodayPunchHistory(
-      {int? userId}) async {
+  static Future<List<LastAttendanceModel>> getTodayPunchHistory({
+    int? userId,
+  }) async {
     try {
       final prefs = await _getPrefs();
       final suffix = await _userSuffix(userId);
@@ -522,8 +582,11 @@ class LocalStorageService {
         if (jsonStr != null && jsonStr.isNotEmpty) {
           final List list = jsonDecode(jsonStr);
           final items = list
-              .map((e) => LastAttendanceModel.fromJson(
-                  Map<String, dynamic>.from(e as Map)))
+              .map(
+                (e) => LastAttendanceModel.fromJson(
+                  Map<String, dynamic>.from(e as Map),
+                ),
+              )
               .toList();
           if (items.isNotEmpty) return items;
         }
@@ -723,7 +786,10 @@ class LocalStorageService {
       final prefs = await _getPrefs();
       final list = prefs.getStringList(keyPendingLeaveCancellationKeys);
       if (list != null) {
-        return list.map((e) => int.tryParse(e) ?? 0).where((e) => e > 0).toSet();
+        return list
+            .map((e) => int.tryParse(e) ?? 0)
+            .where((e) => e > 0)
+            .toSet();
       }
     } catch (_) {}
     return {};
@@ -756,6 +822,7 @@ class LocalStorageService {
   }
 
   static Future<void> clearAll() async {
+    AppUrls.resetBaseUrl();
     try {
       final prefs = await _getPrefs();
       await prefs.clear();

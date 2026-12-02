@@ -1367,6 +1367,52 @@ class LeaveService {
     );
     return result.success;
   }
+
+  /// GET /api/HRM/General/v1/RetrieveDataTable_GeneralDetails/{accessPoint}/{timeStamp}?iD=0&param=leavemaster
+  Future<List<LeaveMasterItem>> fetchLeaveCategories() async {
+    try {
+      final accessPoint = await _getValidAccessPoint();
+      if (accessPoint == null) return [];
+      final url = AppUrls.getLeaveMasterUrl(accessPoint: accessPoint);
+
+      final response = await _dio.get(
+        url,
+        options: Options(headers: {'Accept': 'application/json'}),
+      );
+
+      if (response.statusCode == 200 && response.data != null) {
+        final data = response.data;
+        if (data['value'] != null && data['value'] is List) {
+          final list = data['value'] as List;
+          return list
+              .whereType<Map>()
+              .map(
+                (item) =>
+                    LeaveMasterItem.fromJson(Map<String, dynamic>.from(item)),
+              )
+              .where((item) => item.value > 0 && item.name.isNotEmpty)
+              .toList();
+        }
+      }
+      return [];
+    } catch (_) {
+      return [];
+    }
+  }
+}
+
+class LeaveMasterItem {
+  final int value;
+  final String name;
+
+  const LeaveMasterItem({required this.value, required this.name});
+
+  factory LeaveMasterItem.fromJson(Map<String, dynamic> json) {
+    return LeaveMasterItem(
+      value: int.tryParse(json['Value']?.toString() ?? '0') ?? 0,
+      name: json['Name']?.toString().trim() ?? '',
+    );
+  }
 }
 
 class LeaveSaveResult {
