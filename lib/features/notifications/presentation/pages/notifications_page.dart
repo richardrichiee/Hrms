@@ -29,27 +29,20 @@ class _NotificationsPageState extends State<NotificationsPage> {
 
     debugPrint('====================================================');
     debugPrint('📬 [NOTIFICATIONS PAGE - INBOX SUMMARY]');
-    debugPrint('🏢 AccessPoint: $ap | User: ${user?.userName} (ID: ${user?.userId})');
+    debugPrint(
+      '🏢 AccessPoint: $ap | User: ${user?.userName} (ID: ${user?.userId})',
+    );
     debugPrint('📋 Raw Categories Count: ${list.length}');
     for (int i = 0; i < list.length; i++) {
-      debugPrint('   [$i] Menu: "${list[i]['Menu']}", MenuCode: "${list[i]['MenuCode']}", MenuLinkCode: "${list[i]['MenuLinkCode']}", Cnt: "${list[i]['Cnt']}"');
+      debugPrint(
+        '   [$i] Menu: "${list[i]['Menu']}", MenuCode: "${list[i]['MenuCode']}", MenuLinkCode: "${list[i]['MenuLinkCode']}", Cnt: "${list[i]['Cnt']}"',
+      );
     }
     debugPrint('====================================================');
 
     if (mounted) {
       setState(() {
-        _categories = list.where((item) {
-          final menuTitle = (item['Menu']?.toString() ?? '').toLowerCase();
-          final menuCode = item['MenuCode']?.toString() ?? '';
-          return menuCode == '19' ||
-              menuCode == '15' ||
-              menuTitle.contains('leave') ||
-              menuTitle.contains('cancel') ||
-              menuTitle.contains('cancellation') ||
-              menuTitle.contains('claim') ||
-              menuTitle.contains('expense') ||
-              menuTitle.contains('reimbursement');
-        }).toList();
+        _categories = list;
         _isLoading = false;
       });
     }

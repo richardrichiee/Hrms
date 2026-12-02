@@ -44,6 +44,15 @@ class AppUrls {
     return '${baseUrl}api/HRM/Mobile/v1/FinancialYearList/$accessPoint/$time/$userId';
   }
 
+  /// Endpoint: /api/HRM/Mobile/v1/Menu/{accessPoint}/{timeStamp}/{UserID}
+  static String getMobileMenuUrl({
+    required String accessPoint,
+    required int userId,
+  }) {
+    final time = timestamp;
+    return '${baseUrl}api/HRM/Mobile/v1/Menu/$accessPoint/$time/$userId';
+  }
+
   /// Endpoint: /api/HRM/General/v1/EmployeeDashBoard/{accessPoint}/{timeStamp}?iD={iD}&param={param}&Date={Date}
   /// Note: param='S' for Summary/Profile, param='D' for Daily Calendar Attendance logs
   static String getEmployeeDashboardUrl({
@@ -126,6 +135,24 @@ class AppUrls {
   }) {
     final time = timestamp;
     return '${baseUrl}api/HRM/General/v1/RetrieveDataTable_GeneralDetails/$accessPoint/$time?iD=$userId&param=$param';
+  }
+
+  /// Endpoint: GET /api/HRM/Mobile/v1/InboxCount/{accessPoint}/{timeStamp}/{UserID}
+  static String getInboxCountUrl({
+    required String accessPoint,
+    required int userId,
+  }) {
+    final time = timestamp;
+    return '${baseUrl}api/HRM/Mobile/v1/InboxCount/$accessPoint/$time/$userId';
+  }
+
+  /// Endpoint: GET /api/HRM/Mobile/v1/InboxData/{accessPoint}/{timeStamp}/{UserID}
+  static String getInboxDataUrl({
+    required String accessPoint,
+    required int userId,
+  }) {
+    final time = timestamp;
+    return '${baseUrl}api/HRM/Mobile/v1/InboxData/$accessPoint/$time/$userId';
   }
 
   /// Endpoint: POST /api/HRM/General/v1/Inbox/{accessPoint}/{timeStamp}

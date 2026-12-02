@@ -28,6 +28,21 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Verify your identity with Face ID to sign in securely.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Ally One HR uses your location to verify you are at your assigned branch during attendance check-in/check-out and branch location setup.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>122.165.40.92</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
