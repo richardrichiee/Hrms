@@ -15,8 +15,10 @@ import '../../../profile/data/services/employee_service.dart';
 import '../../../profile/data/models/employee_details_model.dart';
 import '../../data/models/branch_model.dart';
 import '../../data/models/financial_year_model.dart';
+import '../../data/models/menu_item_model.dart';
 import '../../data/services/branch_service.dart';
 import '../../data/services/financial_year_service.dart';
+import '../../data/services/menu_service.dart';
 import '../../data/services/notification_service.dart';
 import '../../../leave/data/services/leave_service.dart';
 import '../../../leave/data/models/leave_application_model.dart';
@@ -43,6 +45,7 @@ class _DashboardPageState extends State<DashboardPage> {
   final _attendanceService = AttendanceService();
   final _notificationService = NotificationService();
   final _userRightsService = UserRightsService();
+  final _menuService = MenuService();
 
   bool _isInitialLoading = true;
   String? _initialLoadError;
@@ -68,6 +71,8 @@ class _DashboardPageState extends State<DashboardPage> {
   num _leavesCount = 0;
   int _notificationCount = 0;
   List<LeaveSummaryItem> _leaveSummaryItems = [];
+  List<MenuItemModel> _menuItems = [];
+  bool _isMenuLoading = true;
   bool _canViewLeave = false;
   bool _canViewClaims = false;
 
@@ -86,11 +91,15 @@ class _DashboardPageState extends State<DashboardPage> {
     final user = await LocalStorageService.getUser();
     final cachedBranches = await LocalStorageService.getBranches();
     final savedBranchId = await LocalStorageService.getSelectedBranchId();
+    final cachedMenus = await LocalStorageService.getMenus();
     final cachedCompanyLogo = await LocalStorageService.getCompanyImageUrl();
     await LocalStorageService.clearPunchCache();
 
     if (mounted) {
       setState(() {
+        if (cachedMenus.isNotEmpty && _menuItems.isEmpty) {
+          _menuItems = cachedMenus;
+        }
         if (cachedCompanyLogo != null && cachedCompanyLogo.isNotEmpty) {
           _companyImageUrl = cachedCompanyLogo;
         }
@@ -135,6 +144,14 @@ class _DashboardPageState extends State<DashboardPage> {
     final empId = user?.employeeId;
     final effectiveBranchId =
         await LocalStorageService.getEffectiveUserBranchId();
+    final leaveMenuCode = await LocalStorageService.getMenuCodeForModule(
+      MenuModuleType.leave,
+      fallback: 19,
+    );
+    final claimMenuCode = await LocalStorageService.getMenuCodeForModule(
+      MenuModuleType.claim,
+      fallback: 15,
+    );
 
     // 2. Fetch all dashboard data concurrently in parallel; isolate failures per call
     Future<T> safeFetch<T>(Future<T> future, T fallback) async {
@@ -193,17 +210,21 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
         safeFetch<UserRightsModel>(
           _userRightsService.fetchUserRights(
-            menuCode: 19,
+            menuCode: leaveMenuCode,
             branchId: effectiveBranchId,
           ),
           UserRightsModel.noAccess(),
         ),
         safeFetch<UserRightsModel>(
           _userRightsService.fetchUserRights(
-            menuCode: 15,
+            menuCode: claimMenuCode,
             branchId: effectiveBranchId,
           ),
           UserRightsModel.noAccess(),
+        ),
+        safeFetch<List<MenuItemModel>>(
+          _menuService.fetchMenus(),
+          _menuItems,
         ),
       ]);
 
@@ -222,13 +243,50 @@ class _DashboardPageState extends State<DashboardPage> {
       final allLeaveApps = (results.length > 8 && results[8] is List)
           ? results[8] as List<LeaveApplicationModel>
           : <LeaveApplicationModel>[];
-      final leaveRights = (results.length > 9 && results[9] is UserRightsModel)
+      var leaveRights = (results.length > 9 && results[9] is UserRightsModel)
           ? results[9] as UserRightsModel
           : UserRightsModel.noAccess();
-      final claimsRights =
+      var claimsRights =
           (results.length > 10 && results[10] is UserRightsModel)
           ? results[10] as UserRightsModel
           : UserRightsModel.noAccess();
+      final menus = (results.length > 11 && results[11] is List<MenuItemModel>)
+          ? results[11] as List<MenuItemModel>
+          : <MenuItemModel>[];
+
+      // If menus were empty before fetch (e.g. fresh login) and the server
+      // returned different menu codes for Leave or Claims, re-check rights.
+      final resolvedLeaveMenuCode =
+          await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.leave,
+            fallback: leaveMenuCode,
+          );
+      final resolvedClaimMenuCode =
+          await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.claim,
+            fallback: claimMenuCode,
+          );
+      if (resolvedLeaveMenuCode != leaveMenuCode) {
+        leaveRights = await _userRightsService.fetchUserRights(
+          menuCode: resolvedLeaveMenuCode,
+          branchId: effectiveBranchId,
+        );
+      }
+      if (resolvedClaimMenuCode != claimMenuCode) {
+        claimsRights = await _userRightsService.fetchUserRights(
+          menuCode: resolvedClaimMenuCode,
+          branchId: effectiveBranchId,
+        );
+      }
+
+      if (!mounted) return;
+
+      final hasLeaveMenu = menus.any(
+        (m) => m.moduleType == MenuModuleType.leave,
+      );
+      final hasClaimMenu = menus.any(
+        (m) => m.moduleType == MenuModuleType.claim,
+      );
 
       // If no core live server data arrived, verify whether server/internet is unreachable
       if (employeeDetails == null && branches.isEmpty) {
@@ -377,8 +435,10 @@ class _DashboardPageState extends State<DashboardPage> {
       setState(() {
         _notificationCount = notifCount;
         _leaveSummaryItems = summaryItems;
-        _canViewLeave = leaveRights.viewRight;
-        _canViewClaims = claimsRights.viewRight;
+        _menuItems = menus;
+        _canViewLeave = hasLeaveMenu && leaveRights.viewRight;
+        _canViewClaims = hasClaimMenu && claimsRights.viewRight;
+        _isMenuLoading = false;
 
         if (employeeDetails != null) {
           _userName = employeeDetails.name;
@@ -529,8 +589,11 @@ class _DashboardPageState extends State<DashboardPage> {
       });
     } catch (_) {
     } finally {
-      if (mounted && _isInitialLoading) {
-        setState(() => _isInitialLoading = false);
+      if (mounted && (_isInitialLoading || _isMenuLoading)) {
+        setState(() {
+          _isInitialLoading = false;
+          _isMenuLoading = false;
+        });
       }
     }
   }
@@ -781,7 +844,6 @@ class _DashboardPageState extends State<DashboardPage> {
           await LocalStorageService.getSelectedBranchId() ??
           _selectedBranch?.value ??
           1;
-
       // Always fetch latest branch configuration live from server (no cache fallback)
       final liveBranches = await _branchService.fetchBranches(
         allowCacheFallback: false,
@@ -802,7 +864,6 @@ class _DashboardPageState extends State<DashboardPage> {
         );
         return;
       }
-
       final homeBranchId = (user.branchId > 0)
           ? user.branchId
           : effectiveHomeBranchId;
@@ -963,13 +1024,7 @@ class _DashboardPageState extends State<DashboardPage> {
         final effectiveDistance = _effectiveBranchDistance(position, branch);
 
         debugPrint(
-          '[CheckIn] Distance to branch: ${distance.toStringAsFixed(2)}m',
-        );
-        debugPrint(
-          '[CheckIn] Accuracy tolerance: ${tolerance.toStringAsFixed(2)}m',
-        );
-        debugPrint(
-          '[CheckIn] Effective distance: ${effectiveDistance.toStringAsFixed(2)}m (Allowed radius: ${branch.radius}m)',
+          '[CheckIn] Distance: ${distance.toStringAsFixed(2)}m | Accuracy tolerance: ${tolerance.toStringAsFixed(2)}m | Effective: ${effectiveDistance.toStringAsFixed(2)}m (Allowed radius: ${branch.radius}m)',
         );
 
         if (effectiveDistance > branch.radius!) {
@@ -991,7 +1046,7 @@ class _DashboardPageState extends State<DashboardPage> {
           }
 
           debugPrint(
-            '❌ [CheckIn Error] Outside branch area! (${distance.toStringAsFixed(0)}m away, radius: ${branch.radius}m)',
+            '❌ [CheckIn Error] Outside branch area! (${distance.toStringAsFixed(1)}m away, effective=${effectiveDistance.toStringAsFixed(1)}m, radius: ${branch.radius}m)',
           );
           if (!mounted) return;
           _showLocationDialog(
@@ -2066,30 +2121,65 @@ class _DashboardPageState extends State<DashboardPage> {
                         context.go('/dashboard');
                       },
                     ),
-                    if (_canViewLeave)
-                      _buildDrawerTile(
-                        icon: Icons.calendar_today_rounded,
-                        title: 'Leave Management',
-                        isActive: false,
-                        iconBg: const Color(0xFFFEF3C7),
-                        iconColor: const Color(0xFFD97706),
-                        onTap: () {
-                          Navigator.pop(context);
-                          context.push('/leave');
-                        },
-                      ),
-                    if (_canViewClaims)
-                      _buildDrawerTile(
-                        icon: Icons.receipt_long_rounded,
-                        title: 'Claims & Expenses',
-                        isActive: false,
-                        iconBg: const Color(0xFFEDE9FE),
-                        iconColor: const Color(0xFF7C3AED),
-                        onTap: () {
-                          Navigator.pop(context);
-                          context.push('/claims');
-                        },
-                      ),
+                    if (_isMenuLoading && _menuItems.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      )
+                    else if (_menuItems.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 16,
+                        ),
+                        child: Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'No modules assigned',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: _refreshMenus,
+                              icon: const Icon(
+                                Icons.refresh_rounded,
+                                size: 18,
+                                color: AppColors.primary,
+                              ),
+                              tooltip: 'Reload menu',
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      ..._menuItems
+                          .where((m) {
+                            if (m.moduleType == MenuModuleType.dashboard ||
+                                m.moduleType ==
+                                    MenuModuleType.leaveCancellation) {
+                              return false;
+                            }
+                            if (m.moduleType == MenuModuleType.leave &&
+                                !_canViewLeave) {
+                              return false;
+                            }
+                            if (m.moduleType == MenuModuleType.claim &&
+                                !_canViewClaims) {
+                              return false;
+                            }
+                            return true;
+                          })
+                          .map(_buildDynamicMenuTile),
                   ],
                 ),
               ),
@@ -2631,6 +2721,120 @@ class _DashboardPageState extends State<DashboardPage> {
         ],
       ),
     );
+  }
+
+  Future<void> _refreshMenus() async {
+    setState(() => _isMenuLoading = true);
+    final menus = await _menuService.fetchMenus();
+    final effectiveBranchId =
+        await LocalStorageService.getEffectiveUserBranchId();
+    final leaveMenuCode = await LocalStorageService.getMenuCodeForModule(
+      MenuModuleType.leave,
+      fallback: 19,
+    );
+    final claimMenuCode = await LocalStorageService.getMenuCodeForModule(
+      MenuModuleType.claim,
+      fallback: 15,
+    );
+    final rightsResults = await Future.wait([
+      _userRightsService.fetchUserRights(
+        menuCode: leaveMenuCode,
+        branchId: effectiveBranchId,
+      ),
+      _userRightsService.fetchUserRights(
+        menuCode: claimMenuCode,
+        branchId: effectiveBranchId,
+      ),
+    ]);
+    final hasLeaveMenu = menus.any((m) => m.moduleType == MenuModuleType.leave);
+    final hasClaimMenu = menus.any((m) => m.moduleType == MenuModuleType.claim);
+    if (mounted) {
+      setState(() {
+        _menuItems = menus;
+        _canViewLeave = hasLeaveMenu && rightsResults[0].viewRight;
+        _canViewClaims = hasClaimMenu && rightsResults[1].viewRight;
+        _isMenuLoading = false;
+      });
+    }
+  }
+
+  Widget _buildDynamicMenuTile(MenuItemModel item) {
+    final IconData icon;
+    final Color iconBg;
+    final Color iconColor;
+
+    switch (item.moduleType) {
+      case MenuModuleType.dashboard:
+        icon = Icons.grid_view_rounded;
+        iconBg = const Color(0xFFEFF6FF);
+        iconColor = AppColors.primary;
+        break;
+      case MenuModuleType.claim:
+        icon = Icons.receipt_long_rounded;
+        iconBg = const Color(0xFFEDE9FE);
+        iconColor = const Color(0xFF7C3AED);
+        break;
+      case MenuModuleType.leave:
+      case MenuModuleType.leaveCancellation:
+        icon = Icons.calendar_today_rounded;
+        iconBg = const Color(0xFFFEF3C7);
+        iconColor = const Color(0xFFD97706);
+        break;
+      case MenuModuleType.attendance:
+        icon = Icons.access_time_filled_rounded;
+        iconBg = const Color(0xFFECFDF5);
+        iconColor = const Color(0xFF059669);
+        break;
+      case MenuModuleType.notifications:
+        icon = Icons.notifications_rounded;
+        iconBg = const Color(0xFFE0F2FE);
+        iconColor = const Color(0xFF0284C7);
+        break;
+      case MenuModuleType.unknown:
+        icon = Icons.widgets_rounded;
+        iconBg = const Color(0xFFF1F5F9);
+        iconColor = const Color(0xFF475569);
+        break;
+    }
+
+    return _buildDrawerTile(
+      icon: icon,
+      title: item.name,
+      isActive: false,
+      iconBg: iconBg,
+      iconColor: iconColor,
+      onTap: () => _handleDynamicMenuTap(item),
+    );
+  }
+
+  void _handleDynamicMenuTap(MenuItemModel item) {
+    Navigator.pop(context);
+    switch (item.moduleType) {
+      case MenuModuleType.dashboard:
+        context.go('/dashboard');
+        break;
+      case MenuModuleType.claim:
+        context.push('/claims');
+        break;
+      case MenuModuleType.leave:
+      case MenuModuleType.leaveCancellation:
+        context.push('/leave');
+        break;
+      case MenuModuleType.notifications:
+        context.push('/notifications');
+        break;
+      case MenuModuleType.attendance:
+      case MenuModuleType.unknown:
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${item.name} module is not yet supported on mobile.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        break;
+    }
   }
 
   Widget _buildDrawerTile({

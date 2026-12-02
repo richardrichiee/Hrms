@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../../../core/network/app_urls.dart';
 import '../../../../core/storage/local_storage_service.dart';
 import '../../../auth/data/services/user_rights_service.dart';
+import '../../../dashboard/data/models/menu_item_model.dart';
 import '../../../notifications/data/services/inbox_service.dart';
 import '../models/leave_application_model.dart';
 import '../models/leave_details_model.dart';
@@ -391,14 +392,18 @@ class LeaveService {
           await LocalStorageService.getEffectiveUserBranchId();
       final branchId = effectiveBranchId.toString();
 
-      // Check transaction hierarchy from UserRights (MenuCode 19):
+      // Check transaction hierarchy from UserRights (dynamic Leave MenuCode):
       // 1 = No hierarchy, 2 = Forward, 3 = Approve/Reject
       // If transactions == 3, the applicant is an approver, so leave is straight approved ('A')
       String finalApprovalStatus = approvalStatus ?? 'N';
       if (finalApprovalStatus != 'A') {
         try {
+          final leaveMenuCode = await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.leave,
+            fallback: 19,
+          );
           final rights = await UserRightsService().fetchUserRights(
-            menuCode: 19,
+            menuCode: leaveMenuCode,
             branchId: effectiveBranchId,
           );
           if (rights.transactions == 3) {
@@ -1031,14 +1036,19 @@ class LeaveService {
           "1";
       String resolvedBranchId = branchId;
 
-      // Check transaction hierarchy from UserRights (MenuCode 19):
+      // Check transaction hierarchy from UserRights (dynamic Leave Cancellation MenuCode):
       // 1 = No hierarchy, 2 = Forward, 3 = Approve/Reject
       // If transactions == 3, the user has Level 3 approval authority, so cancellation is straight approved ('A')
       String finalApprovalStatus = approvalStatus ?? 'N';
       if (finalApprovalStatus != 'A') {
         try {
+          final leaveCancelMenuCode =
+              await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.leaveCancellation,
+            fallback: 20,
+          );
           final rights = await UserRightsService().fetchUserRights(
-            menuCode: 19,
+            menuCode: leaveCancelMenuCode,
           );
           if (rights.transactions == 3) {
             finalApprovalStatus = 'A';

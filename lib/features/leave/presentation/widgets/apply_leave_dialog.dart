@@ -4,6 +4,7 @@ import '../../../../app/theme/app_theme.dart';
 import '../../../../core/storage/local_storage_service.dart';
 import '../../../auth/data/models/user_rights_model.dart';
 import '../../../auth/data/services/user_rights_service.dart';
+import '../../../dashboard/data/models/menu_item_model.dart';
 import '../../data/services/leave_service.dart';
 
 class ApplyLeaveDialog extends StatefulWidget {
@@ -55,10 +56,14 @@ class _ApplyLeaveDialogState extends State<ApplyLeaveDialog> {
 
   Future<void> _loadUserRights() async {
     try {
+      final leaveMenuCode = await LocalStorageService.getMenuCodeForModule(
+        MenuModuleType.leave,
+        fallback: 19,
+      );
       final effectiveBranchId =
           await LocalStorageService.getEffectiveUserBranchId();
       final rights = await _userRightsService.fetchUserRights(
-        menuCode: 19,
+        menuCode: leaveMenuCode,
         branchId: effectiveBranchId,
       );
       if (mounted) {

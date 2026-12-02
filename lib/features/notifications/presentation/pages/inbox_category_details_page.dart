@@ -5,6 +5,7 @@ import '../../../auth/data/models/user_rights_model.dart';
 import '../../../auth/data/services/user_rights_service.dart';
 import '../../../claims/data/services/claim_service.dart';
 import '../../../claims/presentation/pages/claim_approval_details_page.dart';
+import '../../../dashboard/data/models/menu_item_model.dart';
 import '../../../leave/data/services/leave_service.dart';
 import '../../data/services/inbox_service.dart';
 
@@ -35,6 +36,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
   final Set<int> _processingIds = {};
+  int _cancelMenuCode = 20;
+  int _leaveMenuCode = 19;
+  int _claimMenuCode = 15;
 
   @override
   void initState() {
@@ -44,6 +48,24 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
 
   Future<void> _loadDetails() async {
     final menuInt = int.tryParse(widget.menuCode) ?? 19;
+    final resolvedCodes = await Future.wait([
+      LocalStorageService.getMenuCodeForModule(
+        MenuModuleType.leaveCancellation,
+        fallback: 20,
+      ),
+      LocalStorageService.getMenuCodeForModule(
+        MenuModuleType.leave,
+        fallback: 19,
+      ),
+      LocalStorageService.getMenuCodeForModule(
+        MenuModuleType.claim,
+        fallback: 15,
+      ),
+    ]);
+    _cancelMenuCode = resolvedCodes[0];
+    _leaveMenuCode = resolvedCodes[1];
+    _claimMenuCode = resolvedCodes[2];
+
     final results = await Future.wait([
       _inboxService.fetchInboxDetails(
         menuCode: widget.menuCode,
@@ -53,7 +75,7 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     ]);
 
     final list = results[0] as List<Map<String, dynamic>>;
-    final rights = results[1] as UserRightsModel?;
+    var rights = results[1] as UserRightsModel?;
 
     final ap = await LocalStorageService.getAccessPoint();
     final user = await LocalStorageService.getUser();
@@ -67,15 +89,49 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     }
     debugPrint('====================================================');
 
-    final isLeave = widget.menuCode == '19' ||
-        widget.title.toLowerCase().contains('leave') ||
-        list.any((i) => i.containsKey('LeaveType'));
+    final titleLower = widget.title.toLowerCase();
+    final isCancellationCategory =
+        widget.menuCode == '$_cancelMenuCode' ||
+        widget.menuCode == '20' ||
+        titleLower.contains('cancel') ||
+        titleLower.contains('cancellation');
 
-    final isClaim = widget.menuCode == '15' ||
-        widget.title.toLowerCase().contains('claim') ||
+    final isLeave = !isCancellationCategory &&
+        (widget.menuCode == '$_leaveMenuCode' ||
+            widget.menuCode == '19' ||
+            titleLower.contains('leave') ||
+            list.any((i) => i.containsKey('LeaveType')));
+
+    final isClaim = widget.menuCode == '$_claimMenuCode' ||
+        widget.menuCode == '15' ||
+        titleLower.contains('claim') ||
         list.any((i) => i.containsKey('ClaimNumber') || i.containsKey('ClaimDate'));
 
-    if (isLeave && list.isNotEmpty) {
+    if (isCancellationCategory && list.isNotEmpty) {
+      await Future.wait(
+        list.map((item) async {
+          final id = int.tryParse(item['Key']?.toString() ?? item['ID']?.toString() ?? '0') ?? 0;
+          if (id > 0) {
+            try {
+              final cancelDetails =
+                  await _leaveService.fetchLeaveCancellationDetails(id);
+              if (cancelDetails != null) {
+                if (cancelDetails['BranchID'] != null) {
+                  item['BranchID'] = cancelDetails['BranchID'];
+                }
+                if (cancelDetails['LvApplicationID'] != null) {
+                  item['LvApplicationID'] = cancelDetails['LvApplicationID'];
+                }
+                final remarks = cancelDetails['Remarks']?.toString().trim();
+                if (remarks != null && remarks.isNotEmpty) {
+                  item['Reason'] = remarks;
+                }
+              }
+            } catch (_) {}
+          }
+        }),
+      );
+    } else if (isLeave && list.isNotEmpty) {
       await Future.wait(
         list.map((item) async {
           final id = int.tryParse(item['Key']?.toString() ?? item['ID']?.toString() ?? '0') ?? 0;
@@ -83,6 +139,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
             try {
               final leaveDetails = await _leaveService.fetchLeaveApplicationDetails(id);
               if (leaveDetails != null) {
+                if (leaveDetails.branchId > 0) {
+                  item['BranchID'] = leaveDetails.branchId;
+                }
                 if (leaveDetails.reason.trim().isNotEmpty) {
                   item['Reason'] = leaveDetails.reason.trim();
                 }
@@ -101,6 +160,11 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
               if (claimDetails != null) {
                 final table = claimDetails['Table'] as List?;
                 final table1 = claimDetails['Table1'] as List?;
+                if (table != null &&
+                    table.isNotEmpty &&
+                    table[0]['BranchID'] != null) {
+                  item['BranchID'] = table[0]['BranchID'];
+                }
                 final remarks = (table != null && table.isNotEmpty)
                     ? table[0]['Remarks']?.toString()
                     : null;
@@ -118,6 +182,35 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
           }
         }),
       );
+    }
+
+    // Multi-branch approver fix:
+    // If the currently active branch returned Transactions <= 1 (no hierarchy),
+    // resolve UserRights using each inbox item's own BranchID (or Branch 1)
+    // so approvers still get Approve/Forward buttons across branches.
+    if ((rights?.transactions ?? 0) <= 1 && list.isNotEmpty) {
+      final candidateBranchIds = <int>{};
+      for (final item in list) {
+        final bId = int.tryParse(
+          item['BranchID']?.toString() ?? item['BranchId']?.toString() ?? '',
+        );
+        if (bId != null && bId > 0) {
+          candidateBranchIds.add(bId);
+        }
+      }
+      candidateBranchIds.add(1);
+      for (final bId in candidateBranchIds) {
+        try {
+          final branchRights = await _userRightsService.fetchUserRights(
+            menuCode: menuInt,
+            branchId: bId,
+          );
+          if (branchRights.transactions > (rights?.transactions ?? 0)) {
+            rights = branchRights;
+            if (branchRights.transactions >= 3) break;
+          }
+        } catch (_) {}
+      }
     }
 
     if (mounted) {
@@ -265,7 +358,10 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     InboxApprovalResult result = const InboxApprovalResult(success: false);
     final titleLower = widget.title.toLowerCase();
     final isCancellation =
-        titleLower.contains('cancel') || titleLower.contains('cancellation');
+        widget.menuCode == '$_cancelMenuCode' ||
+        widget.menuCode == '20' ||
+        titleLower.contains('cancel') ||
+        titleLower.contains('cancellation');
 
     print('====================================================');
     print('🔔 [INBOX APPROVAL TRIGGERED]');
@@ -306,7 +402,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
           itemData: currentItem,
         );
       }
-    } else if (widget.menuCode == '19' || titleLower.contains('leave')) {
+    } else if (widget.menuCode == '$_leaveMenuCode' ||
+        widget.menuCode == '19' ||
+        titleLower.contains('leave')) {
       print('🔄 [INBOX] Calling LeaveService.approveOrForwardLeaveWithResult(key=$id, approvalStatus=$action, menuLinkCode=${widget.menuLinkCode})');
       result = await _leaveService.approveOrForwardLeaveWithResult(
         key: id,
@@ -314,7 +412,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
         menuLinkCode: widget.menuLinkCode,
         itemData: currentItem,
       );
-    } else if (widget.menuCode == '15' || titleLower.contains('claim')) {
+    } else if (widget.menuCode == '$_claimMenuCode' ||
+        widget.menuCode == '15' ||
+        titleLower.contains('claim')) {
       print('🔄 [INBOX] Calling ClaimService.approveOrForwardClaimWithResult(key=$id, approvalStatus=$action, menuLinkCode=${widget.menuLinkCode})');
       result = await _claimService.approveOrForwardClaimWithResult(
         key: id,
@@ -357,9 +457,13 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
 
       final categoryLabel = isCancellation
           ? 'Leave cancellation'
-          : (widget.menuCode == '19' || titleLower.contains('leave'))
+          : (widget.menuCode == '$_leaveMenuCode' ||
+                  widget.menuCode == '19' ||
+                  titleLower.contains('leave'))
               ? 'Leave application'
-              : (widget.menuCode == '15' || titleLower.contains('claim'))
+              : (widget.menuCode == '$_claimMenuCode' ||
+                      widget.menuCode == '15' ||
+                      titleLower.contains('claim'))
                   ? 'Claim application'
                   : 'Request';
 
@@ -451,7 +555,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
                         final isRejected = statusStr == 'rejected';
                         final isPending =
                             !isApproved && !isForwarded && !isRejected;
-                        final isClaimCategory = widget.menuCode == '15' ||
+                        final isClaimCategory =
+                            widget.menuCode == '$_claimMenuCode' ||
+                            widget.menuCode == '15' ||
                             widget.title.toLowerCase().contains('claim') ||
                             item['claimNo'] != null;
 
@@ -549,7 +655,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
                                 _DetailInfoRow(label: 'Claim Number', value: item['claimNo'] as String),
                               if (item['type'] != null && (item['type'] as String).isNotEmpty)
                                 _DetailInfoRow(
-                                  label: (widget.menuCode == '15' || widget.title.toLowerCase().contains('claim'))
+                                  label: (widget.menuCode == '$_claimMenuCode' ||
+                                          widget.menuCode == '15' ||
+                                          widget.title.toLowerCase().contains('claim'))
                                       ? 'Category'
                                       : 'Type',
                                   value: item['type'] as String,
@@ -567,7 +675,11 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
                                 _DetailInfoRow(label: 'Branch', value: item['branch'] as String),
                               Builder(
                                 builder: (context) {
-                                  final isLeaveCategory = widget.menuCode == '19' ||
+                                  final isLeaveCategory =
+                                      widget.menuCode == '$_leaveMenuCode' ||
+                                      widget.menuCode == '19' ||
+                                      widget.menuCode == '$_cancelMenuCode' ||
+                                      widget.menuCode == '20' ||
                                       widget.title.toLowerCase().contains('leave') ||
                                       (item['type'] != null &&
                                           item['type'].toString().toLowerCase().contains('day'));
