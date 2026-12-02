@@ -13,19 +13,89 @@ class InboxService {
     ),
   );
 
-  /// POST /api/HRM/General/v1/Inbox/{accessPoint}/{timeStamp}
+  /// GET /api/HRM/Mobile/v1/InboxCount/{accessPoint}/{timeStamp}/{UserID}
+  Future<int?> fetchInboxCount() async {
+    try {
+      final accessPoint = await LocalStorageService.getAccessPoint();
+      if (accessPoint == null || accessPoint.trim().isEmpty) return null;
+      final user = await LocalStorageService.getUser();
+      if (user == null || user.userId <= 0) return null;
+
+      final url = AppUrls.getInboxCountUrl(
+        accessPoint: accessPoint.trim(),
+        userId: user.userId,
+      );
+
+      final response = await _dio.get(
+        url,
+        options: Options(headers: {'Accept': 'application/json'}),
+      );
+
+      if (response.statusCode == 200 && response.data is Map) {
+        final value = response.data['value'];
+        if (value is List && value.isNotEmpty && value.first is Map) {
+          final first = value.first as Map;
+          final cntRaw =
+              first['Cnt'] ?? first['cnt'] ?? first['Count'] ?? first['count'];
+          final parsed = int.tryParse(cntRaw?.toString() ?? '');
+          if (parsed != null) return parsed;
+        } else if (value is Map) {
+          final cntRaw =
+              value['Cnt'] ?? value['cnt'] ?? value['Count'] ?? value['count'];
+          final parsed = int.tryParse(cntRaw?.toString() ?? '');
+          if (parsed != null) return parsed;
+        } else if (value != null) {
+          final parsed = int.tryParse(value.toString());
+          if (parsed != null) return parsed;
+        }
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// GET /api/HRM/Mobile/v1/InboxData/{accessPoint}/{timeStamp}/{UserID}
+  /// Falls back to POST /api/HRM/General/v1/Inbox/{accessPoint}/{timeStamp}
   Future<List<Map<String, dynamic>>> fetchInboxSummary() async {
     try {
       final accessPoint = await LocalStorageService.getAccessPoint();
-      if (accessPoint == null || accessPoint.isEmpty) return [];
+      if (accessPoint == null || accessPoint.trim().isEmpty) return [];
       final user = await LocalStorageService.getUser();
-      final userId = user?.userId.toString() ?? '2';
+      final userId = user?.userId ?? 2;
 
-      final url = AppUrls.getInboxUrl(accessPoint: accessPoint);
+      // Primary: Mobile InboxData endpoint
+      try {
+        final mobileUrl = AppUrls.getInboxDataUrl(
+          accessPoint: accessPoint.trim(),
+          userId: userId,
+        );
+
+        final response = await _dio.get(
+          mobileUrl,
+          options: Options(headers: {'Accept': 'application/json'}),
+        );
+
+        if (response.statusCode == 200 && response.data != null) {
+          final data = response.data;
+          if (data['value'] != null && data['value'] is List) {
+            final list = data['value'] as List;
+            return list
+                .whereType<Map>()
+                .map((item) => Map<String, dynamic>.from(item))
+                .toList();
+          }
+        }
+      } catch (_) {
+        // Fall back to General Inbox endpoint if mobile endpoint fails
+      }
+
+      // Fallback: POST /api/HRM/General/v1/Inbox/{accessPoint}/{timeStamp}
+      final url = AppUrls.getInboxUrl(accessPoint: accessPoint.trim());
 
       final payload = {
         "Head": {
-          "UserID": userId,
+          "UserID": userId.toString(),
         }
       };
 
@@ -44,7 +114,10 @@ class InboxService {
         final data = response.data;
         if (data['value'] != null && data['value'] is List) {
           final list = data['value'] as List;
-          return list.map((item) => item as Map<String, dynamic>).toList();
+          return list
+              .whereType<Map>()
+              .map((item) => Map<String, dynamic>.from(item))
+              .toList();
         }
       }
       return [];

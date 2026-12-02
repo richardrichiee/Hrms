@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../features/auth/data/models/user_model.dart';
 import '../../features/dashboard/data/models/branch_model.dart';
+import '../../features/dashboard/data/models/menu_item_model.dart';
 import '../../features/attendance/data/models/last_attendance_model.dart';
 
 class LocalStorageService {
@@ -199,6 +200,7 @@ class LocalStorageService {
       await prefs.remove(keyLastPunchTime);
       await prefs.remove(keyCachedBranches);
       await prefs.remove(keySelectedBranchId);
+      await prefs.remove(keyCachedMenus);
       await prefs.remove(keyUserDefaultBranchId);
       await prefs.remove(keyUserDefaultBranchName);
       await prefs.remove(keyBranchStartTime);
@@ -552,6 +554,44 @@ class LocalStorageService {
 
   static const String keyCachedBranches = 'key_cached_branches';
   static const String keySelectedBranchId = 'key_selected_branch_id';
+  static const String keyCachedMenus = 'key_cached_menus';
+
+  static Future<void> saveMenus(List<MenuItemModel> menus) async {
+    try {
+      final prefs = await _getPrefs();
+      final listJson = jsonEncode(menus.map((m) => m.toJson()).toList());
+      await prefs.setString(keyCachedMenus, listJson);
+    } catch (_) {}
+  }
+
+  static Future<List<MenuItemModel>> getMenus() async {
+    try {
+      final prefs = await _getPrefs();
+      final jsonStr = prefs.getString(keyCachedMenus);
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        final List list = jsonDecode(jsonStr);
+        return list
+            .map((e) => MenuItemModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  static Future<int> getMenuCodeForModule(
+    MenuModuleType type, {
+    required int fallback,
+  }) async {
+    try {
+      final menus = await getMenus();
+      for (final item in menus) {
+        if (item.moduleType == type && item.value > 0) {
+          return item.value;
+        }
+      }
+    } catch (_) {}
+    return fallback;
+  }
 
   static Future<void> saveBranches(List<BranchModel> branches) async {
     try {

@@ -5,20 +5,15 @@ class NotificationService {
 
   Future<int> fetchNotificationCount() async {
     try {
-      final list = await _inboxService.fetchInboxSummary();
-      final mobileCategories = list.where((item) {
-        final menuTitle = (item['Menu']?.toString() ?? '').toLowerCase();
-        final menuCode = item['MenuCode']?.toString() ?? '';
-        return menuCode == '19' ||
-            menuCode == '15' ||
-            menuTitle.contains('leave') ||
-            menuTitle.contains('claim') ||
-            menuTitle.contains('expense') ||
-            menuTitle.contains('reimbursement');
-      });
+      final directCount = await _inboxService.fetchInboxCount();
+      if (directCount != null) {
+        return directCount;
+      }
 
+      // Fallback: sum counts across all Inbox categories returned by server
+      final list = await _inboxService.fetchInboxSummary();
       int total = 0;
-      for (final cat in mobileCategories) {
+      for (final cat in list) {
         final cnt = int.tryParse(cat['Cnt']?.toString() ?? '0') ?? 0;
         total += cnt;
       }

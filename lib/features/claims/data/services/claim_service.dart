@@ -6,6 +6,7 @@ import '../../../../core/network/app_urls.dart';
 import '../../../../core/storage/local_storage_service.dart';
 import '../../../auth/data/models/user_rights_model.dart';
 import '../../../auth/data/services/user_rights_service.dart';
+import '../../../dashboard/data/models/menu_item_model.dart';
 import '../../../notifications/data/services/inbox_service.dart';
 import '../models/claim_models.dart';
 
@@ -51,10 +52,14 @@ class ClaimService {
       final userId = user?.userId ?? 2;
       final targetBranchId =
           branchId ?? (await LocalStorageService.getEffectiveUserBranchId());
+      final claimMenuCode = await LocalStorageService.getMenuCodeForModule(
+        MenuModuleType.claim,
+        fallback: 15,
+      );
 
       final url = AppUrls.getUserRightsUrl(
         accessPoint: accessPoint,
-        menuCode: 15, // Claim Form Menu Code
+        menuCode: claimMenuCode,
         userId: userId,
         branchId: targetBranchId,
       );
@@ -229,16 +234,20 @@ class ClaimService {
       debugPrint('💰 Total Amount: $totalAmount');
       debugPrint('📝 Remarks: $remarks');
 
-      // Check transaction hierarchy from UserRights (MenuCode 15 for Claims):
+      // Check transaction hierarchy from UserRights (dynamic Claim MenuCode):
       // If transactions == 3, the user has Level 3 approval authority (Manager) -> Approve directly ('A')
       String finalApprovalStatus = approvalStatus ?? 'N';
       if (finalApprovalStatus != 'A') {
         try {
+          final claimMenuCode = await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.claim,
+            fallback: 15,
+          );
           final rights = await UserRightsService().fetchUserRights(
-            menuCode: 15,
+            menuCode: claimMenuCode,
           );
           debugPrint(
-            '🔑 UserRights for MenuCode 15: transactions=${rights.transactions}, add=${rights.addRight}, edit=${rights.modiRight}',
+            '🔑 UserRights for MenuCode $claimMenuCode: transactions=${rights.transactions}, add=${rights.addRight}, edit=${rights.modiRight}',
           );
           if (rights.transactions == 3) {
             finalApprovalStatus = 'A';
