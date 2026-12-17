@@ -30,8 +30,8 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
     }
 
     signingConfigs {
@@ -81,7 +81,8 @@ val copyNamedReleaseApks = tasks.register<Sync>("copyNamedReleaseApks") {
         .replace(Regex("""\s+"""), "")
         .replace(Regex("""[^A-Za-z0-9._-]"""), "")
         .ifEmpty { "App" }
-    val appVersionName = flutter.versionName.trim().ifEmpty { "1.0.0" }
+    val appVersionName = android.defaultConfig.versionName?.trim()?.ifEmpty { null }
+        ?: flutter.versionName.trim().ifEmpty { "1.0.2" }
 
     dependsOn(tasks.matching { it.name == "packageRelease" })
 

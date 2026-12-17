@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/storage/local_storage_service.dart';
 import '../../data/models/user_model.dart';
@@ -29,7 +28,6 @@ class _LoginPageState extends State<LoginPage> {
   bool _isPasswordVisible = false;
   bool _isLoading = false;
   bool _isBiometricAuthenticating = false;
-  bool _rememberMe = true;
   bool _hasBiometricCredentials = false;
   bool _showPasswordForm = true;
   String? _biometricLoginId;
@@ -56,21 +54,6 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _loadInitialData() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final savedUser = prefs.getString('saved_login_username') ?? '';
-      final savedRemember = prefs.getBool('saved_remember_me') ?? true;
-
-      if (savedUser.isNotEmpty && mounted) {
-        _usernameController.text = savedUser;
-      }
-      if (mounted) {
-        setState(() {
-          _rememberMe = savedRemember;
-        });
-      }
-    } catch (_) {}
-
     await _loadAccessPoint();
     await _checkBiometricMode();
   }
@@ -238,6 +221,10 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       await _completeLoginSuccess(user);
     } else {
+      if (result.canResetAccessPoint) {
+        await _handleResetCompanyAccess(reasonMessage: result.errorMessage);
+        return;
+      }
       setState(() {
         _errorMessage =
             result.errorMessage ??
@@ -280,17 +267,6 @@ class _LoginPageState extends State<LoginPage> {
       _isLoading = true;
       _errorMessage = null;
     });
-
-    // Save or clear remember-me preference
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('saved_remember_me', _rememberMe);
-      if (_rememberMe) {
-        await prefs.setString('saved_login_username', username);
-      } else {
-        await prefs.remove('saved_login_username');
-      }
-    } catch (_) {}
 
     final result = await _authService.login(
       loginId: username,
@@ -338,6 +314,10 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       await _completeLoginSuccess(user);
     } else {
+      if (result.canResetAccessPoint) {
+        await _handleResetCompanyAccess(reasonMessage: result.errorMessage);
+        return;
+      }
       setState(() {
         _errorMessage = result.errorMessage ?? 'Invalid login credentials.';
       });
@@ -423,8 +403,24 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
+  Future<void> _handleResetCompanyAccess({String? reasonMessage}) async {
+    await LocalStorageService.clearCompanyAccess();
+    if (!mounted) return;
+    if (reasonMessage != null && reasonMessage.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(reasonMessage),
+          backgroundColor: const Color(0xFFB91C1C),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+    context.go('/company-access');
+  }
+
   Widget _buildErrorBanner() {
     if (_errorMessage == null) return const SizedBox.shrink();
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       margin: const EdgeInsets.only(bottom: 14),
@@ -832,56 +828,9 @@ class _LoginPageState extends State<LoginPage> {
 
                     // Error Message Banner (if any)
                     _buildErrorBanner(),
+                    const SizedBox(height: 10),
 
-                    // 4. Utility Row: Remember Me
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _rememberMe = !_rememberMe;
-                          });
-                        },
-                        behavior: HitTestBehavior.opaque,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: Checkbox(
-                                value: _rememberMe,
-                                activeColor: const Color(0xFF1C64F2),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                side: const BorderSide(
-                                  color: Color(0xFFCBD5E1),
-                                  width: 1.2,
-                                ),
-                                onChanged: (val) {
-                                  setState(() {
-                                    _rememberMe = val ?? false;
-                                  });
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Remember me',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 13,
-                                fontWeight: FontWeight.normal,
-                                color: const Color(0xFF475569),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-
-                    // 5. Primary CTA Button (Matching Gradient from Design)
+                    // 4. Primary CTA Button (Matching Gradient from Design)
                     Container(
                       width: double.infinity,
                       height: 50,

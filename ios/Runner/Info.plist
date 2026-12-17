@@ -37,6 +37,8 @@
 	<string>Verify your identity with Face ID to sign in securely.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Ally One HR uses your location to verify you are at your assigned branch during attendance check-in/check-out and branch location setup.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Ally One HR uses your location to verify you are at your assigned branch during attendance check-in/check-out and branch location setup.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

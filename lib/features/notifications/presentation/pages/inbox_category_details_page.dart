@@ -33,12 +33,31 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
   final _userRightsService = UserRightsService();
 
   UserRightsModel? _userRights;
+  final Map<int, UserRightsModel> _branchRights = {};
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
   final Set<int> _processingIds = {};
   int _cancelMenuCode = 20;
   int _leaveMenuCode = 19;
   int _claimMenuCode = 15;
+
+  int? _extractItemBranchId(Map<String, dynamic> item) {
+    final raw = item['raw'] as Map<String, dynamic>?;
+    final bStr = raw?['BranchID']?.toString() ??
+        raw?['BranchId']?.toString() ??
+        item['BranchID']?.toString() ??
+        item['BranchId']?.toString();
+    final parsed = int.tryParse(bStr ?? '');
+    return (parsed != null && parsed > 0) ? parsed : null;
+  }
+
+  UserRightsModel _rightsForItem(Map<String, dynamic> item) {
+    final bId = _extractItemBranchId(item);
+    if (bId != null) {
+      return _branchRights[bId] ?? UserRightsModel.noAccess();
+    }
+    return _userRights ?? UserRightsModel.noAccess();
+  }
 
   @override
   void initState() {
@@ -47,7 +66,6 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
   }
 
   Future<void> _loadDetails() async {
-    final menuInt = int.tryParse(widget.menuCode) ?? 19;
     final resolvedCodes = await Future.wait([
       LocalStorageService.getMenuCodeForModule(
         MenuModuleType.leaveCancellation,
@@ -66,16 +84,41 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     _leaveMenuCode = resolvedCodes[1];
     _claimMenuCode = resolvedCodes[2];
 
+    final parsedMenu = int.tryParse(widget.menuCode);
+    final titleLower = widget.title.toLowerCase();
+    final isCancelTitle =
+        titleLower.contains('cancel') || titleLower.contains('cancellation');
+    final isClaimTitle =
+        titleLower.contains('claim') || titleLower.contains('expense');
+    final menuInt = (parsedMenu != null && parsedMenu > 0)
+        ? parsedMenu
+        : isCancelTitle
+            ? _cancelMenuCode
+            : isClaimTitle
+                ? _claimMenuCode
+                : _leaveMenuCode;
+
+    final savedBranchId = await LocalStorageService.getSelectedBranchId();
+    final defaultBranchId =
+        (savedBranchId != null && savedBranchId > 0) ? savedBranchId : 1;
+
     final results = await Future.wait([
       _inboxService.fetchInboxDetails(
         menuCode: widget.menuCode,
         menuLinkCode: widget.menuLinkCode,
       ),
-      _userRightsService.fetchUserRights(menuCode: menuInt),
+      _userRightsService.fetchUserRights(
+        menuCode: menuInt,
+        branchId: defaultBranchId,
+      ),
     ]);
 
     final list = results[0] as List<Map<String, dynamic>>;
-    var rights = results[1] as UserRightsModel?;
+    final rights = results[1] as UserRightsModel?;
+    final Map<int, UserRightsModel> resolvedBranchRights = {};
+    if (rights != null) {
+      resolvedBranchRights[defaultBranchId] = rights;
+    }
 
     final ap = await LocalStorageService.getAccessPoint();
     final user = await LocalStorageService.getUser();
@@ -89,7 +132,6 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     }
     debugPrint('====================================================');
 
-    final titleLower = widget.title.toLowerCase();
     final isCancellationCategory =
         widget.menuCode == '$_cancelMenuCode' ||
         widget.menuCode == '20' ||
@@ -184,31 +226,24 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
       );
     }
 
-    // Multi-branch approver fix:
-    // If the currently active branch returned Transactions <= 1 (no hierarchy),
-    // resolve UserRights using each inbox item's own BranchID (or Branch 1)
-    // so approvers still get Approve/Forward buttons across branches.
-    if ((rights?.transactions ?? 0) <= 1 && list.isNotEmpty) {
+    // Multi-branch rights resolution:
+    // Fetch UserRights per distinct item BranchID so approvers with rights for a
+    // specific branch see the exact authority for that item, without elevating
+    // permissions across unrelated branches.
+    if (list.isNotEmpty) {
       final candidateBranchIds = <int>{};
       for (final item in list) {
-        final bId = int.tryParse(
-          item['BranchID']?.toString() ?? item['BranchId']?.toString() ?? '',
-        );
-        if (bId != null && bId > 0) {
+        final bId = _extractItemBranchId(item);
+        if (bId != null && !resolvedBranchRights.containsKey(bId)) {
           candidateBranchIds.add(bId);
         }
       }
-      candidateBranchIds.add(1);
       for (final bId in candidateBranchIds) {
         try {
-          final branchRights = await _userRightsService.fetchUserRights(
+          resolvedBranchRights[bId] = await _userRightsService.fetchUserRights(
             menuCode: menuInt,
             branchId: bId,
           );
-          if (branchRights.transactions > (rights?.transactions ?? 0)) {
-            rights = branchRights;
-            if (branchRights.transactions >= 3) break;
-          }
         } catch (_) {}
       }
     }
@@ -216,6 +251,9 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     if (mounted) {
       setState(() {
         _userRights = rights;
+        _branchRights
+          ..clear()
+          ..addAll(resolvedBranchRights);
         if (list.isNotEmpty) {
           _items = list.map((item) {
             final emp = item['EmployeeName']?.toString() ??
@@ -290,6 +328,22 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
 
   Future<void> _handleApproval(int id, String action) async {
     final currentItem = _items.firstWhere((element) => element['id'] == id);
+    final itemRights = _rightsForItem(currentItem);
+    final itemTransactions = itemRights.transactions;
+    if ((action == 'A' && itemTransactions < 3) ||
+        ((action == 'F' || action == 'R') && itemTransactions < 2)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('You are not authorised to perform this action.'),
+            backgroundColor: AppColors.error,
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
+      return;
+    }
+
     final actionTitle = action == 'A'
         ? 'Approve'
         : action == 'F'
@@ -367,7 +421,7 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
     print('🔔 [INBOX APPROVAL TRIGGERED]');
     print('👉 Action: $actionTitle ("$action") | Item ID/Key: $id');
     print('📂 Category: "${widget.title}" | MenuCode: ${widget.menuCode} | MenuLinkCode: ${widget.menuLinkCode}');
-    print('🔐 UserRights transactions: ${_userRights?.transactions}');
+    print('🔐 UserRights transactions: $itemTransactions (branchId=${_extractItemBranchId(currentItem)})');
     print('📋 isCancellation: $isCancellation');
     print('📦 Item Data: $currentItem');
     print('====================================================');
@@ -497,7 +551,7 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
         builder: (context) => ClaimApprovalDetailsPage(
           claimId: itemId,
           itemData: item,
-          userRights: _userRights,
+          userRights: _rightsForItem(item),
         ),
       ),
     );
@@ -759,10 +813,13 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
                                       )
                                     : Builder(
                                         builder: (context) {
-                                          final transactions = _userRights?.transactions ?? 3;
+                                          final transactions = _rightsForItem(item).transactions;
 
-                                          // 1 = No Hierarchy: Show convenient info message
-                                          if (transactions == 1) {
+                                          // 0 or 1 = No access / No hierarchy: block approval actions
+                                          if (transactions <= 1) {
+                                            final noticeText = transactions == 1
+                                                ? 'No approval hierarchy assigned to your account for this module (Transactions = 1).'
+                                                : 'You are not authorised to approve this request.';
                                             return Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                               decoration: BoxDecoration(
@@ -771,13 +828,13 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
                                                 border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
                                               ),
                                               child: Row(
-                                                children: const [
-                                                  Icon(Icons.info_outline_rounded, size: 16, color: Colors.blue),
-                                                  SizedBox(width: 8),
+                                                children: [
+                                                  const Icon(Icons.info_outline_rounded, size: 16, color: Colors.blue),
+                                                  const SizedBox(width: 8),
                                                   Expanded(
                                                     child: Text(
-                                                      'No approval hierarchy assigned to your account for this module (Transactions = 1).',
-                                                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                                      noticeText,
+                                                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
                                                     ),
                                                   ),
                                                 ],
@@ -818,41 +875,45 @@ class _InboxCategoryDetailsPageState extends State<InboxCategoryDetailsPage> {
                                             );
                                           }
 
-                                          // 3 = Authority to Approve
-                                          return Row(
-                                            children: [
-                                              Expanded(
-                                                child: OutlinedButton(
-                                                  style: OutlinedButton.styleFrom(
-                                                    foregroundColor: AppColors.error,
-                                                    side: const BorderSide(color: AppColors.error),
-                                                    padding: const EdgeInsets.symmetric(vertical: 8),
-                                                    minimumSize: const Size(0, 36),
+                                          // 3+ = Authority to Approve
+                                          if (transactions >= 3) {
+                                            return Row(
+                                              children: [
+                                                Expanded(
+                                                  child: OutlinedButton(
+                                                    style: OutlinedButton.styleFrom(
+                                                      foregroundColor: AppColors.error,
+                                                      side: const BorderSide(color: AppColors.error),
+                                                      padding: const EdgeInsets.symmetric(vertical: 8),
+                                                      minimumSize: const Size(0, 36),
+                                                    ),
+                                                    onPressed: () => _handleApproval(itemId, 'R'),
+                                                    child: const Text('Reject', style: TextStyle(fontSize: 12)),
                                                   ),
-                                                  onPressed: () => _handleApproval(itemId, 'R'),
-                                                  child: const Text('Reject', style: TextStyle(fontSize: 12)),
                                                 ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Expanded(
-                                                child: ElevatedButton.icon(
-                                                  icon: const Icon(
-                                                      Icons.check_circle_outline_rounded,
-                                                      size: 14),
-                                                  label: const Text('Approve',
-                                                      style: TextStyle(fontSize: 12)),
-                                                  style: ElevatedButton.styleFrom(
-                                                    backgroundColor: Colors.green,
-                                                    padding:
-                                                        const EdgeInsets.symmetric(vertical: 8),
-                                                    minimumSize: const Size(0, 36),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: ElevatedButton.icon(
+                                                    icon: const Icon(
+                                                        Icons.check_circle_outline_rounded,
+                                                        size: 14),
+                                                    label: const Text('Approve',
+                                                        style: TextStyle(fontSize: 12)),
+                                                    style: ElevatedButton.styleFrom(
+                                                      backgroundColor: Colors.green,
+                                                      padding:
+                                                          const EdgeInsets.symmetric(vertical: 8),
+                                                      minimumSize: const Size(0, 36),
+                                                    ),
+                                                    onPressed: () =>
+                                                        _handleApproval(itemId, 'A'),
                                                   ),
-                                                  onPressed: () =>
-                                                      _handleApproval(itemId, 'A'),
                                                 ),
-                                              ),
-                                            ],
-                                          );
+                                              ],
+                                            );
+                                          }
+
+                                          return const SizedBox.shrink();
                                         },
                                       ),
                               ],

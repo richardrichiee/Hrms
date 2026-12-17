@@ -81,6 +81,21 @@ class _ClaimApprovalDetailsPageState extends State<ClaimApprovalDetailsPage> {
   }
 
   Future<void> _handleAction(String action) async {
+    final transactions = widget.userRights?.transactions ?? 0;
+    if (!widget.isApprover ||
+        (action == 'A' && transactions < 3) ||
+        ((action == 'F' || action == 'R') && transactions < 2)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('You are not authorised to perform this action.'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+      return;
+    }
+
     final actionWord = action == 'A'
         ? 'approve'
         : action == 'F'
@@ -921,7 +936,10 @@ class _ClaimApprovalDetailsPageState extends State<ClaimApprovalDetailsPage> {
             ),
       bottomNavigationBar:
           (isPending &&
-              (widget.isApprover || (widget.userRights?.delRight ?? true)))
+              ((widget.isApprover &&
+                      (widget.userRights?.transactions ?? 0) >= 2) ||
+                  (!widget.isApprover &&
+                      (widget.userRights?.delRight ?? false))))
           ? SafeArea(
               child: Container(
                 padding: const EdgeInsets.all(16),
@@ -1018,41 +1036,47 @@ class _ClaimApprovalDetailsPageState extends State<ClaimApprovalDetailsPage> {
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(width: 12),
                                 ],
 
-                                // Approve Button
-                                Expanded(
-                                  flex: 1,
-                                  child: ElevatedButton.icon(
-                                    onPressed: () => _handleAction('A'),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF059669),
-                                      foregroundColor: Colors.white,
-                                      elevation: 0,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 13,
+                                // Approve Button (only if transactions >= 3)
+                                if ((widget.userRights?.transactions ?? 0) >=
+                                    3) ...[
+                                  Expanded(
+                                    flex: 1,
+                                    child: ElevatedButton.icon(
+                                      onPressed: () => _handleAction('A'),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(
+                                          0xFF059669,
+                                        ),
+                                        foregroundColor: Colors.white,
+                                        elevation: 0,
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 13,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
                                       ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
+                                      icon: const Icon(
+                                        Icons.check_rounded,
+                                        size: 18,
                                       ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.check_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        'Approve',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.bold,
+                                      label: const FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          'Approve',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
+                                ],
                               ],
                             )
                           : SizedBox(

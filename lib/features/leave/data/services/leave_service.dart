@@ -1028,39 +1028,24 @@ class LeaveService {
       }
       final user = await LocalStorageService.getUser();
       final userId = user?.userId ?? 2;
+      final savedBranchId = await LocalStorageService.getSelectedBranchId();
+      final defaultBranchId =
+          (savedBranchId != null && savedBranchId > 0)
+              ? savedBranchId.toString()
+              : "1";
       final raw = itemData?['raw'] as Map<String, dynamic>?;
-      String branchId =
+      final rawBranchStr =
           raw?['BranchID']?.toString() ??
           raw?['BranchId']?.toString() ??
-          itemData?['branchId']?.toString() ??
-          "1";
-      String resolvedBranchId = branchId;
+          itemData?['branchId']?.toString();
+      String resolvedBranchId =
+          (rawBranchStr != null &&
+                  rawBranchStr.isNotEmpty &&
+                  rawBranchStr != "0")
+              ? rawBranchStr
+              : defaultBranchId;
 
-      // Check transaction hierarchy from UserRights (dynamic Leave Cancellation MenuCode):
-      // 1 = No hierarchy, 2 = Forward, 3 = Approve/Reject
-      // If transactions == 3, the user has Level 3 approval authority, so cancellation is straight approved ('A')
-      String finalApprovalStatus = approvalStatus ?? 'N';
-      if (finalApprovalStatus != 'A') {
-        try {
-          final leaveCancelMenuCode =
-              await LocalStorageService.getMenuCodeForModule(
-                MenuModuleType.leaveCancellation,
-                fallback: 20,
-              );
-          final rights = await UserRightsService().fetchUserRights(
-            menuCode: leaveCancelMenuCode,
-          );
-          if (rights.transactions == 3) {
-            finalApprovalStatus = 'A';
-          }
-        } catch (rightsErr) {
-          print(
-            '⚠️ [LeaveService.saveLeaveCancellation] UserRights fetch failed: $rightsErr',
-          );
-        }
-      }
-
-      // If cancellationId > 0, fetch the cancellation details to retrieve the true LvApplicationID, BranchID, and original remarks!
+      // If cancellationId > 0, fetch the cancellation details first to retrieve the true LvApplicationID, BranchID, and original remarks.
       String existingCancelRemarks = '';
       if (cancellationId > 0) {
         final details = await fetchLeaveCancellationDetails(cancellationId);
@@ -1080,6 +1065,42 @@ class LeaveService {
               r.isNotEmpty &&
               !r.toLowerCase().contains('via mobile')) {
             existingCancelRemarks = r;
+          }
+        }
+      }
+
+      // Enforce transaction hierarchy from UserRights (dynamic Leave Cancellation MenuCode):
+      // 0/1 = No approval authority, 2 = Forward, 3 = Approve/Reject
+      String finalApprovalStatus = approvalStatus ?? 'N';
+      if (finalApprovalStatus == 'A' || finalApprovalStatus == 'N') {
+        try {
+          final leaveCancelMenuCode =
+              await LocalStorageService.getMenuCodeForModule(
+                MenuModuleType.leaveCancellation,
+                fallback: 20,
+              );
+          final parsedBranchId = int.tryParse(resolvedBranchId);
+          final rights = await UserRightsService().fetchUserRights(
+            menuCode: leaveCancelMenuCode,
+            branchId: (parsedBranchId != null && parsedBranchId > 0)
+                ? parsedBranchId
+                : null,
+          );
+          if (finalApprovalStatus == 'A' && rights.transactions < 3) {
+            print(
+              '⛔ [LeaveService.saveLeaveCancellation] Unauthorized approval attempt (transactions=${rights.transactions}, branchId=$resolvedBranchId, menuCode=$leaveCancelMenuCode)',
+            );
+            return false;
+          }
+          if (finalApprovalStatus == 'N' && rights.transactions >= 3) {
+            finalApprovalStatus = 'A';
+          }
+        } catch (rightsErr) {
+          print(
+            '⚠️ [LeaveService.saveLeaveCancellation] UserRights fetch failed: $rightsErr',
+          );
+          if (finalApprovalStatus == 'A') {
+            return false;
           }
         }
       }

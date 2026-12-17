@@ -1,5 +1,7 @@
 enum MenuModuleType {
   dashboard,
+  employeeDashboard,
+  summaryDashboard,
   claim,
   leave,
   leaveCancellation,
@@ -11,11 +13,21 @@ enum MenuModuleType {
 class MenuItemModel {
   final int value;
   final String name;
+  final bool isDashboard;
 
   const MenuItemModel({
     required this.value,
     required this.name,
+    this.isDashboard = false,
   });
+
+  static bool _parseBoolFlag(dynamic raw) {
+    if (raw == null) return false;
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    final s = raw.toString().trim().toLowerCase();
+    return s == '1' || s == 'true';
+  }
 
   factory MenuItemModel.fromJson(Map<String, dynamic> json) {
     final rawVal =
@@ -25,10 +37,13 @@ class MenuItemModel {
         : int.tryParse(rawVal.toString()) ?? 0;
     final rawName =
         json['Name'] ?? json['name'] ?? json['MenuName'] ?? json['Title'] ?? '';
+    final rawDash =
+        json['DashBoard'] ?? json['Dashboard'] ?? json['dashboard'];
 
     return MenuItemModel(
       value: parsedVal,
       name: rawName.toString().trim(),
+      isDashboard: _parseBoolFlag(rawDash),
     );
   }
 
@@ -36,11 +51,18 @@ class MenuItemModel {
     return {
       'Value': value,
       'Name': name,
+      'DashBoard': isDashboard ? 1 : 0,
     };
   }
 
   MenuModuleType get moduleType {
     final lower = name.trim().toLowerCase();
+    if (value == 6002) {
+      return MenuModuleType.employeeDashboard;
+    }
+    if (value == 6001) {
+      return MenuModuleType.summaryDashboard;
+    }
     if (value == 201 || value == 200 || lower.contains('dashboard')) {
       return MenuModuleType.dashboard;
     }

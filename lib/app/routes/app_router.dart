@@ -15,6 +15,8 @@ import '../../features/settings/presentation/pages/settings_page.dart';
 import '../../features/shell/presentation/pages/main_shell_page.dart';
 
 final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> _homeBranchNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 final GoRouter appRouter = GoRouter(
   navigatorKey: _rootNavigatorKey,
@@ -60,11 +62,15 @@ final GoRouter appRouter = GoRouter(
     ),
     StatefulShellRoute.indexedStack(
       builder: (context, state, navigationShell) {
-        return MainShellPage(navigationShell: navigationShell);
+        return MainShellPage(
+          navigationShell: navigationShell,
+          homeNavigatorKey: _homeBranchNavigatorKey,
+        );
       },
       branches: [
         // Tab 0: Home (Dashboard)
         StatefulShellBranch(
+          navigatorKey: _homeBranchNavigatorKey,
           routes: [
             GoRoute(
               path: '/dashboard',

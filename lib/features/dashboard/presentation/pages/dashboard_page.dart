@@ -16,10 +16,12 @@ import '../../../profile/data/models/employee_details_model.dart';
 import '../../data/models/branch_model.dart';
 import '../../data/models/financial_year_model.dart';
 import '../../data/models/menu_item_model.dart';
+import '../../data/models/summary_dashboard_model.dart';
 import '../../data/services/branch_service.dart';
 import '../../data/services/financial_year_service.dart';
 import '../../data/services/menu_service.dart';
 import '../../data/services/notification_service.dart';
+import '../../data/services/summary_dashboard_service.dart';
 import '../../../leave/data/services/leave_service.dart';
 import '../../../leave/data/models/leave_application_model.dart';
 import '../../../auth/data/models/user_rights_model.dart';
@@ -28,7 +30,9 @@ import '../../../auth/data/services/user_rights_service.dart';
 import '../widgets/attendance_calendar_widget.dart';
 import '../widgets/dashboard_metrics.dart';
 import '../widgets/leave_balance_chart.dart';
+import '../widgets/summary_dashboard_view.dart';
 import '../widgets/today_punch_history_sheet.dart';
+import 'summary_dashboard_page.dart';
 import '../../../settings/presentation/widgets/branch_location_sheet.dart';
 
 class DashboardPage extends StatefulWidget {
@@ -46,6 +50,7 @@ class _DashboardPageState extends State<DashboardPage> {
   final _notificationService = NotificationService();
   final _userRightsService = UserRightsService();
   final _menuService = MenuService();
+  final _summaryDashboardService = SummaryDashboardService();
 
   bool _isInitialLoading = true;
   String? _initialLoadError;
@@ -75,6 +80,11 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _isMenuLoading = true;
   bool _canViewLeave = false;
   bool _canViewClaims = false;
+  bool _canViewSummaryDashboard = false;
+  bool _canViewEmployeeDashboard = true;
+  bool _hasLinkedEmployee = true;
+  DashboardSummaryModel? _businessSummary;
+  bool _isSummaryLoading = false;
 
   DateTime _selectedDate = DateTime.now();
 
@@ -97,6 +107,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
     if (mounted) {
       setState(() {
+        _hasLinkedEmployee = (user?.employeeId ?? 0) > 0;
         if (cachedMenus.isNotEmpty && _menuItems.isEmpty) {
           _menuItems = cachedMenus;
         }
@@ -284,6 +295,51 @@ class _DashboardPageState extends State<DashboardPage> {
         (m) => m.moduleType == MenuModuleType.claim,
       );
 
+      final resolvedEmployeeDashboardMenuCode =
+          await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.employeeDashboard,
+            fallback: 0,
+          );
+      final resolvedSummaryMenuCode =
+          await LocalStorageService.getMenuCodeForModule(
+            MenuModuleType.summaryDashboard,
+            fallback: 0,
+          );
+      final dashboardRightsResults = await Future.wait([
+        if (resolvedEmployeeDashboardMenuCode > 0)
+          safeFetch<UserRightsModel>(
+            _userRightsService.fetchUserRights(
+              menuCode: resolvedEmployeeDashboardMenuCode,
+              branchId: effectiveBranchId,
+            ),
+            UserRightsModel.noAccess(),
+          )
+        else
+          Future.value(UserRightsModel.noAccess()),
+        if (resolvedSummaryMenuCode > 0)
+          safeFetch<UserRightsModel>(
+            _userRightsService.fetchUserRights(
+              menuCode: resolvedSummaryMenuCode,
+              branchId: effectiveBranchId,
+            ),
+            UserRightsModel.noAccess(),
+          )
+        else
+          Future.value(UserRightsModel.noAccess()),
+      ]);
+      // Future-proof: enforce rights once backend exposes 6002 (Employee DashBoard);
+      // until then keep employee dashboard visible for linked employees.
+      final canViewEmployeeDashboard = resolvedEmployeeDashboardMenuCode > 0
+          ? dashboardRightsResults[0].viewRight
+          : true;
+      final canViewSummary = resolvedSummaryMenuCode > 0
+          ? dashboardRightsResults[1].viewRight
+          : false;
+      if (!(_hasLinkedEmployee && canViewEmployeeDashboard) &&
+          canViewSummary) {
+        _loadBusinessSummary();
+      }
+
       // If no core live server data arrived, verify whether server/internet is unreachable
       if (employeeDetails == null && branches.isEmpty) {
         final health = await ServerHealthService.checkServerReachable();
@@ -434,6 +490,8 @@ class _DashboardPageState extends State<DashboardPage> {
         _menuItems = menus;
         _canViewLeave = hasLeaveMenu && leaveRights.viewRight;
         _canViewClaims = hasClaimMenu && claimsRights.viewRight;
+        _canViewEmployeeDashboard = canViewEmployeeDashboard;
+        _canViewSummaryDashboard = canViewSummary;
         _isMenuLoading = false;
 
         if (employeeDetails != null) {
@@ -1827,6 +1885,46 @@ class _DashboardPageState extends State<DashboardPage> {
           child: _buildAppBarLogo(context),
         ),
         actions: [
+          if (_visibleDashboardMenuItems.length > 1)
+            PopupMenuButton<MenuItemModel>(
+              icon: const Icon(Icons.analytics_outlined, size: 24),
+              tooltip: 'Dashboards',
+              offset: const Offset(0, 44),
+              color: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              onSelected: _onDashboardMenuSelected,
+              itemBuilder: (context) {
+                return _visibleDashboardMenuItems.map((item) {
+                  final isEmployee =
+                      item.moduleType == MenuModuleType.employeeDashboard;
+                  return PopupMenuItem<MenuItemModel>(
+                    value: item,
+                    child: Row(
+                      children: [
+                        Icon(
+                          isEmployee
+                              ? Icons.badge_outlined
+                              : Icons.analytics_outlined,
+                          size: 19,
+                          color: AppColors.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          item.name,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList();
+              },
+            ),
           Stack(
             alignment: Alignment.center,
             children: [
@@ -2137,7 +2235,8 @@ class _DashboardPageState extends State<DashboardPage> {
                     else
                       ..._menuItems
                           .where((m) {
-                            if (m.moduleType == MenuModuleType.dashboard ||
+                            if (m.isDashboard ||
+                                m.moduleType == MenuModuleType.dashboard ||
                                 m.moduleType ==
                                     MenuModuleType.leaveCancellation) {
                               return false;
@@ -2148,6 +2247,11 @@ class _DashboardPageState extends State<DashboardPage> {
                             }
                             if (m.moduleType == MenuModuleType.claim &&
                                 !_canViewClaims) {
+                              return false;
+                            }
+                            if (m.moduleType ==
+                                    MenuModuleType.summaryDashboard &&
+                                !_canViewSummaryDashboard) {
                               return false;
                             }
                             return true;
@@ -2376,6 +2480,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     ),
                     const SizedBox(height: 16),
 
+                    if (_hasLinkedEmployee && _canViewEmployeeDashboard) ...[
                     // 2. Hero Punch & Today's Attendance Card
                     Container(
                       padding: const EdgeInsets.all(18),
@@ -2640,6 +2745,14 @@ class _DashboardPageState extends State<DashboardPage> {
                       showApplyLeave: _canViewLeave,
                     ),
                     const SizedBox(height: 24),
+                    ] else if (_canViewSummaryDashboard) ...[
+                      SummaryDashboardView(
+                        summary: _businessSummary,
+                        isLoading: _isSummaryLoading,
+                        onRetry: _loadBusinessSummary,
+                      ),
+                      const SizedBox(height: 24),
+                    ],
                   ],
                 ),
               ),
@@ -2705,6 +2818,53 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
+  List<MenuItemModel> get _visibleDashboardMenuItems {
+    return _menuItems.where((m) {
+      if (!m.isDashboard) return false;
+      if (m.moduleType == MenuModuleType.employeeDashboard) {
+        return _hasLinkedEmployee && _canViewEmployeeDashboard;
+      }
+      if (m.moduleType == MenuModuleType.summaryDashboard) {
+        return _canViewSummaryDashboard;
+      }
+      return false;
+    }).toList();
+  }
+
+  void _onDashboardMenuSelected(MenuItemModel item) {
+    if (item.moduleType == MenuModuleType.summaryDashboard) {
+      if (_hasLinkedEmployee && _canViewEmployeeDashboard) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => SummaryDashboardPage(title: item.name),
+          ),
+        );
+      } else {
+        _loadBusinessSummary();
+      }
+    }
+  }
+
+  Future<void> _loadBusinessSummary() async {
+    if (mounted) {
+      setState(() => _isSummaryLoading = true);
+    }
+    try {
+      final data = await _summaryDashboardService.fetchSummary();
+      if (!mounted) return;
+      setState(() {
+        _businessSummary = data;
+        _isSummaryLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _businessSummary = null;
+        _isSummaryLoading = false;
+      });
+    }
+  }
+
   Future<void> _refreshMenus() async {
     setState(() => _isMenuLoading = true);
     final menus = await _menuService.fetchMenus();
@@ -2718,6 +2878,15 @@ class _DashboardPageState extends State<DashboardPage> {
       MenuModuleType.claim,
       fallback: 15,
     );
+    final employeeDashboardMenuCode =
+        await LocalStorageService.getMenuCodeForModule(
+          MenuModuleType.employeeDashboard,
+          fallback: 0,
+        );
+    final summaryMenuCode = await LocalStorageService.getMenuCodeForModule(
+      MenuModuleType.summaryDashboard,
+      fallback: 0,
+    );
     final rightsResults = await Future.wait([
       _userRightsService.fetchUserRights(
         menuCode: leaveMenuCode,
@@ -2727,16 +2896,44 @@ class _DashboardPageState extends State<DashboardPage> {
         menuCode: claimMenuCode,
         branchId: effectiveBranchId,
       ),
+      if (employeeDashboardMenuCode > 0)
+        _userRightsService.fetchUserRights(
+          menuCode: employeeDashboardMenuCode,
+          branchId: effectiveBranchId,
+        )
+      else
+        Future.value(UserRightsModel.noAccess()),
+      if (summaryMenuCode > 0)
+        _userRightsService.fetchUserRights(
+          menuCode: summaryMenuCode,
+          branchId: effectiveBranchId,
+        )
+      else
+        Future.value(UserRightsModel.noAccess()),
     ]);
     final hasLeaveMenu = menus.any((m) => m.moduleType == MenuModuleType.leave);
     final hasClaimMenu = menus.any((m) => m.moduleType == MenuModuleType.claim);
+    final canViewEmployeeDashboard = employeeDashboardMenuCode > 0
+        ? rightsResults[2].viewRight
+        : true;
+    final canViewSummary = summaryMenuCode > 0
+        ? rightsResults[3].viewRight
+        : false;
     if (mounted) {
       setState(() {
         _menuItems = menus;
         _canViewLeave = hasLeaveMenu && rightsResults[0].viewRight;
         _canViewClaims = hasClaimMenu && rightsResults[1].viewRight;
+        _canViewEmployeeDashboard = canViewEmployeeDashboard;
+        _canViewSummaryDashboard = canViewSummary;
         _isMenuLoading = false;
       });
+      if (!(_hasLinkedEmployee && canViewEmployeeDashboard) &&
+          canViewSummary &&
+          _businessSummary == null &&
+          !_isSummaryLoading) {
+        _loadBusinessSummary();
+      }
     }
   }
 
@@ -2747,7 +2944,13 @@ class _DashboardPageState extends State<DashboardPage> {
 
     switch (item.moduleType) {
       case MenuModuleType.dashboard:
+      case MenuModuleType.employeeDashboard:
         icon = Icons.grid_view_rounded;
+        iconBg = const Color(0xFFEFF6FF);
+        iconColor = AppColors.primary;
+        break;
+      case MenuModuleType.summaryDashboard:
+        icon = Icons.analytics_rounded;
         iconBg = const Color(0xFFEFF6FF);
         iconColor = AppColors.primary;
         break;
@@ -2793,7 +2996,15 @@ class _DashboardPageState extends State<DashboardPage> {
     Navigator.pop(context);
     switch (item.moduleType) {
       case MenuModuleType.dashboard:
+      case MenuModuleType.employeeDashboard:
         context.go('/dashboard');
+        break;
+      case MenuModuleType.summaryDashboard:
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => SummaryDashboardPage(title: item.name),
+          ),
+        );
         break;
       case MenuModuleType.claim:
         context.push('/claims');
