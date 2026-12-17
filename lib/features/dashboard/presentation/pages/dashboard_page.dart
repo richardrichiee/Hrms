@@ -222,10 +222,7 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
           UserRightsModel.noAccess(),
         ),
-        safeFetch<List<MenuItemModel>>(
-          _menuService.fetchMenus(),
-          _menuItems,
-        ),
+        safeFetch<List<MenuItemModel>>(_menuService.fetchMenus(), _menuItems),
       ]);
 
       if (!mounted) return;
@@ -246,8 +243,7 @@ class _DashboardPageState extends State<DashboardPage> {
       var leaveRights = (results.length > 9 && results[9] is UserRightsModel)
           ? results[9] as UserRightsModel
           : UserRightsModel.noAccess();
-      var claimsRights =
-          (results.length > 10 && results[10] is UserRightsModel)
+      var claimsRights = (results.length > 10 && results[10] is UserRightsModel)
           ? results[10] as UserRightsModel
           : UserRightsModel.noAccess();
       final menus = (results.length > 11 && results[11] is List<MenuItemModel>)
@@ -853,7 +849,9 @@ class _DashboardPageState extends State<DashboardPage> {
       }
 
       if (!canPunchAnywhere && liveBranches.isEmpty) {
-        debugPrint('❌ [CheckIn Error] Could not fetch live branch configuration.');
+        debugPrint(
+          '❌ [CheckIn Error] Could not fetch live branch configuration.',
+        );
         if (!mounted) return;
         _showLocationDialog(
           title: 'Unable to Verify Branch',
@@ -1028,8 +1026,6 @@ class _DashboardPageState extends State<DashboardPage> {
         );
 
         if (effectiveDistance > branch.radius!) {
-          final locationDebugInfo = _formatLocationDebugInfo(position, branch);
-
           if (position.accuracy > 100.0) {
             debugPrint(
               '⚠️ [CheckIn Warning] Weak GPS signal (±${position.accuracy.toStringAsFixed(0)}m) while distance=${distance.toStringAsFixed(0)}m',
@@ -1038,7 +1034,7 @@ class _DashboardPageState extends State<DashboardPage> {
             _showLocationDialog(
               title: 'Weak GPS Signal',
               message:
-                  'Your current GPS accuracy is low (±${position.accuracy.round()}m), which can cause false location errors indoors. Please move closer to a window or open area and try again.\n\n$locationDebugInfo',
+                  'Your current GPS signal is too weak to verify your location. Please move closer to a window or open area and try again.',
               icon: Icons.gps_not_fixed_rounded,
               iconColor: Colors.orange,
             );
@@ -1051,8 +1047,7 @@ class _DashboardPageState extends State<DashboardPage> {
           if (!mounted) return;
           _showLocationDialog(
             title: 'Outside Branch Area',
-            message:
-                'You are outside ${branch.name}.\n\n$locationDebugInfo',
+            message: 'You are outside the branch area.',
             icon: Icons.wrong_location_rounded,
             iconColor: AppColors.error,
           );
@@ -1251,21 +1246,25 @@ class _DashboardPageState extends State<DashboardPage> {
       });
 
       final successText = _isCheckedIn
-          ? 'Checked in successfully at $branchName!'
-          : 'Checked out successfully at $branchName!';
-      final locationDebugInfo = _formatLocationDebugInfo(
-        position,
-        branch,
-        canPunchAnywhere: canPunchAnywhere,
-      );
+          ? 'Checked in successfully!'
+          : 'Checked out successfully!';
 
-      _showLocationDialog(
-        title: _isCheckedIn
-            ? 'Checked In Successfully'
-            : 'Checked Out Successfully',
-        message: '$successText\n\n$locationDebugInfo',
-        icon: Icons.check_circle_rounded,
-        iconColor: AppColors.success,
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(
+                Icons.check_circle_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(successText)),
+            ],
+          ),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+        ),
       );
 
       // 2. Fetch latest attendance & monthly logs from server to guarantee sync
@@ -1308,33 +1307,6 @@ class _DashboardPageState extends State<DashboardPage> {
     final distance = _branchDistanceMeters(pos, branch);
     final tolerance = _branchAccuracyTolerance(pos);
     return (distance - tolerance) > 0 ? (distance - tolerance) : 0.0;
-  }
-
-  String _formatLocationDebugInfo(
-    Position? position,
-    BranchModel branch, {
-    bool canPunchAnywhere = false,
-  }) {
-    if (position == null) {
-      return 'Your Lat, Lng: Unavailable';
-    }
-    final currentLatLng =
-        '${position.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}';
-    if (canPunchAnywhere ||
-        branch.latitude == null ||
-        branch.longitude == null ||
-        branch.latitude == 0.0 ||
-        branch.longitude == 0.0 ||
-        branch.radius == null) {
-      return 'GPS Accuracy: ±${position.accuracy.round()}m\n'
-          'Your Lat, Lng: $currentLatLng';
-    }
-    final distance = _branchDistanceMeters(position, branch);
-    final branchLatLng =
-        '${branch.latitude!.toStringAsFixed(6)}, ${branch.longitude!.toStringAsFixed(6)}';
-    return 'Distance: ${distance.round()}m (Allowed: ${branch.radius!.round()}m, GPS Accuracy: ±${position.accuracy.round()}m)\n'
-        'Your Lat, Lng: $currentLatLng\n'
-        'Branch Lat, Lng: $branchLatLng';
   }
 
   bool _isBetterFix(Position candidate, Position current, BranchModel branch) {
@@ -1412,25 +1384,26 @@ class _DashboardPageState extends State<DashboardPage> {
 
     timer = Timer(const Duration(seconds: 7), finish);
     try {
-      sub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.best,
-          distanceFilter: 0,
-        ),
-      ).listen(
-        (pos) {
-          if (best == null || _isBetterFix(pos, best!, branch)) {
-            best = pos;
-          }
-          if (_effectiveBranchDistance(pos, branch) <= radius &&
-              pos.accuracy <= 65.0) {
-            finish();
-          }
-        },
-        onError: (_) => finish(),
-        onDone: finish,
-        cancelOnError: true,
-      );
+      sub =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.best,
+              distanceFilter: 0,
+            ),
+          ).listen(
+            (pos) {
+              if (best == null || _isBetterFix(pos, best!, branch)) {
+                best = pos;
+              }
+              if (_effectiveBranchDistance(pos, branch) <= radius &&
+                  pos.accuracy <= 65.0) {
+                finish();
+              }
+            },
+            onError: (_) => finish(),
+            onDone: finish,
+            cancelOnError: true,
+          );
     } catch (_) {
       finish();
     }
@@ -1472,7 +1445,7 @@ class _DashboardPageState extends State<DashboardPage> {
             ),
           ],
         ),
-        content: SelectableText(
+        content: Text(
           message,
           style: const TextStyle(fontSize: 14, height: 1.4),
         ),
@@ -2349,319 +2322,328 @@ class _DashboardPageState extends State<DashboardPage> {
           : RefreshIndicator(
               onRefresh: _loadInitialData,
               child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 1. Warm Greeting Section
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          'Welcome, $_userName',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.textPrimary,
-                            letterSpacing: -0.3,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(
-                          color: AppColors.secondary,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_userDesignation.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      _userDesignation,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // 2. Hero Punch & Today's Attendance Card
-              Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AppColors.cardBorder),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF0F172A).withValues(alpha: 0.06),
-                      blurRadius: 14,
-                      offset: const Offset(0, 4),
-                    ),
-                    BoxShadow(
-                      color: const Color(0xFF0F172A).withValues(alpha: 0.02),
-                      blurRadius: 4,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16.0,
+                  vertical: 12.0,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.center,
+                    // 1. Warm Greeting Section
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Left: Today's In Time Info
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                      color: dotColor,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      statusLabel,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppColors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 2),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  statusValue,
-                                  maxLines: 1,
-                                  style: const TextStyle(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.bold,
-                                    color: AppColors.textPrimary,
-                                    letterSpacing: -0.5,
-                                  ),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'Welcome, $_userName',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppColors.textPrimary,
+                                  letterSpacing: -0.3,
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              InkWell(
-                                onTap: _showTodayPunchHistory,
-                                borderRadius: BorderRadius.circular(6),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 2.0,
-                                  ),
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerLeft,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: const [
-                                        Text(
-                                          'Tap to view punch history',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            color: AppColors.primary,
-                                          ),
-                                        ),
-                                        SizedBox(width: 3),
-                                        Icon(
-                                          Icons.arrow_forward_rounded,
-                                          size: 14,
-                                          color: AppColors.primary,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: AppColors.secondary,
+                                shape: BoxShape.circle,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-
-                        // Right: Punch Action Button
-                        // Right: Punch Action Button
-                        ElevatedButton.icon(
-                          onPressed: _isLocationChecking
-                              ? null
-                              : _toggleCheckIn,
-                          icon: _isLocationChecking
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : Icon(
-                                  _isCheckedIn
-                                      ? Icons.logout_rounded
-                                      : Icons.login_rounded,
-                                  size: 18,
-                                ),
-                          label: Text(
-                            _isLocationChecking
-                                ? 'Verifying...'
-                                : (_isCheckedIn ? 'Check Out' : 'Check In'),
+                        if (_userDesignation.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            _userDesignation,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.textSecondary,
                             ),
                           ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: _isCheckedIn
-                                ? AppColors.error
-                                : AppColors.primary,
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shadowColor: Colors.transparent,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 12,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
+                        ],
                       ],
                     ),
+                    const SizedBox(height: 16),
 
-                    // Verification Status Chip - ONLY show when user is checked in
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
-
-              // 3. Overview Header & Date Selector Pill
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      const Text(
-                        'Overview',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _selectDashboardDate,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
+                    // 2. Hero Punch & Today's Attendance Card
+                    Container(
+                      padding: const EdgeInsets.all(18),
                       decoration: BoxDecoration(
                         color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(18),
                         border: Border.all(color: AppColors.cardBorder),
                         boxShadow: [
                           BoxShadow(
                             color: const Color(
                               0xFF0F172A,
-                            ).withValues(alpha: 0.05),
-                            blurRadius: 6,
-                            offset: const Offset(0, 2),
+                            ).withValues(alpha: 0.06),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                          BoxShadow(
+                            color: const Color(
+                              0xFF0F172A,
+                            ).withValues(alpha: 0.02),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
                           ),
                         ],
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(
-                            Icons.calendar_month_rounded,
-                            size: 15,
-                            color: AppColors.primary,
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              // Left: Today's In Time Info
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(
+                                            color: dotColor,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            statusLabel,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.textSecondary,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        statusValue,
+                                        maxLines: 1,
+                                        style: const TextStyle(
+                                          fontSize: 24,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppColors.textPrimary,
+                                          letterSpacing: -0.5,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    InkWell(
+                                      onTap: _showTodayPunchHistory,
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 2.0,
+                                        ),
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          alignment: Alignment.centerLeft,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: const [
+                                              Text(
+                                                'Tap to view punch history',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: AppColors.primary,
+                                                ),
+                                              ),
+                                              SizedBox(width: 3),
+                                              Icon(
+                                                Icons.arrow_forward_rounded,
+                                                size: 14,
+                                                color: AppColors.primary,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+
+                              // Right: Punch Action Button
+                              // Right: Punch Action Button
+                              ElevatedButton.icon(
+                                onPressed: _isLocationChecking
+                                    ? null
+                                    : _toggleCheckIn,
+                                icon: _isLocationChecking
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : Icon(
+                                        _isCheckedIn
+                                            ? Icons.logout_rounded
+                                            : Icons.login_rounded,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  _isLocationChecking
+                                      ? 'Verifying...'
+                                      : (_isCheckedIn
+                                            ? 'Check Out'
+                                            : 'Check In'),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _isCheckedIn
+                                      ? AppColors.error
+                                      : AppColors.primary,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shadowColor: Colors.transparent,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            DateFormat('MMM yyyy').format(_selectedDate),
-                            style: const TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(
-                            Icons.expand_more_rounded,
-                            size: 16,
-                            color: AppColors.textMuted,
-                          ),
+
+                          // Verification Status Chip - ONLY show when user is checked in
                         ],
                       ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+                    const SizedBox(height: 18),
 
-              // 4. Metric Cards Row (Attendance & Leaves Taken)
-              DashboardMetrics(
-                attendanceCount: _attendanceCount,
-                leavesTakenCount: _leavesCount,
-              ),
-              const SizedBox(height: 16),
+                    // 3. Overview Header & Date Selector Pill
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'Overview',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _selectDashboardDate,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(color: AppColors.cardBorder),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(
+                                    0xFF0F172A,
+                                  ).withValues(alpha: 0.05),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.calendar_month_rounded,
+                                  size: 15,
+                                  color: AppColors.primary,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  DateFormat('MMM yyyy').format(_selectedDate),
+                                  style: const TextStyle(
+                                    color: AppColors.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.expand_more_rounded,
+                                  size: 16,
+                                  color: AppColors.textMuted,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
 
-              // 5. Attendance Monthly Calendar
-              AttendanceCalendarWidget(
-                liveDayStatus: _liveDayStatus,
-                liveDayDetails: _liveDayDetails,
-                selectedDate: _selectedDate,
-                onDateSelected: (date) {
-                  setState(() {
-                    _selectedDate = date;
-                  });
-                },
-              ),
-              const SizedBox(height: 16),
+                    // 4. Metric Cards Row (Attendance & Leaves Taken)
+                    DashboardMetrics(
+                      attendanceCount: _attendanceCount,
+                      leavesTakenCount: _leavesCount,
+                    ),
+                    const SizedBox(height: 16),
 
-              // 6. Leave Balance Overview (Donut Chart / Table View)
-              LeaveBalanceChart(
-                items: _leaveSummaryItems,
-                showApplyLeave: _canViewLeave,
+                    // 5. Attendance Monthly Calendar
+                    AttendanceCalendarWidget(
+                      liveDayStatus: _liveDayStatus,
+                      liveDayDetails: _liveDayDetails,
+                      selectedDate: _selectedDate,
+                      onDateSelected: (date) {
+                        setState(() {
+                          _selectedDate = date;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 6. Leave Balance Overview (Donut Chart / Table View)
+                    LeaveBalanceChart(
+                      items: _leaveSummaryItems,
+                      showApplyLeave: _canViewLeave,
+                    ),
+                    const SizedBox(height: 24),
+                  ],
+                ),
               ),
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
+            ),
     );
   }
 
