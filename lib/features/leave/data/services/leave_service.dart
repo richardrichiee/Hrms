@@ -1044,9 +1044,9 @@ class LeaveService {
         try {
           final leaveCancelMenuCode =
               await LocalStorageService.getMenuCodeForModule(
-            MenuModuleType.leaveCancellation,
-            fallback: 20,
-          );
+                MenuModuleType.leaveCancellation,
+                fallback: 20,
+              );
           final rights = await UserRightsService().fetchUserRights(
             menuCode: leaveCancelMenuCode,
           );

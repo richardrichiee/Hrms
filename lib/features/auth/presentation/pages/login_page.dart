@@ -126,9 +126,7 @@ class _LoginPageState extends State<LoginPage> {
       SnackBar(
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         backgroundColor: const Color(0xFF081735),
         content: Row(
           children: [
@@ -183,7 +181,8 @@ class _LoginPageState extends State<LoginPage> {
       setState(() {
         _isBiometricAuthenticating = false;
         if (!authResult.isCancelled) {
-          _errorMessage = authResult.errorMessage ??
+          _errorMessage =
+              authResult.errorMessage ??
               'Biometric verification failed. Please try again.';
         }
       });
@@ -198,7 +197,8 @@ class _LoginPageState extends State<LoginPage> {
         _isBiometricAuthenticating = false;
         _hasBiometricCredentials = false;
         _showPasswordForm = true;
-        _errorMessage = 'Saved credentials not found. Please sign in with your password.';
+        _errorMessage =
+            'Saved credentials not found. Please sign in with your password.';
       });
       return;
     }
@@ -239,7 +239,8 @@ class _LoginPageState extends State<LoginPage> {
       await _completeLoginSuccess(user);
     } else {
       setState(() {
-        _errorMessage = result.errorMessage ??
+        _errorMessage =
+            result.errorMessage ??
             'Saved credentials could not be verified. Please sign in with your password.';
         _usernameController.text = creds.loginId;
         _showPasswordForm = true;
@@ -544,11 +545,7 @@ class _LoginPageState extends State<LoginPage> {
           height: 50,
           decoration: BoxDecoration(
             gradient: const LinearGradient(
-              colors: [
-                Color(0xFF081735),
-                Color(0xFF1342A0),
-                Color(0xFF1C64F2),
-              ],
+              colors: [Color(0xFF081735), Color(0xFF1342A0), Color(0xFF1C64F2)],
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
             ),
@@ -612,31 +609,6 @@ class _LoginPageState extends State<LoginPage> {
                         ],
                       ),
               ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // Use Password Instead toggle link
-        TextButton(
-          onPressed: busy
-              ? null
-              : () {
-                  setState(() {
-                    _showPasswordForm = true;
-                    _errorMessage = null;
-                    if (_biometricLoginId != null &&
-                        _biometricLoginId!.isNotEmpty) {
-                      _usernameController.text = _biometricLoginId!;
-                    }
-                  });
-                },
-          child: Text(
-            'Use Password Instead',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: const Color(0xFF1342A0),
             ),
           ),
         ),
@@ -707,7 +679,10 @@ class _LoginPageState extends State<LoginPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.only(left: 4.0, bottom: 6.0),
+                          padding: const EdgeInsets.only(
+                            left: 4.0,
+                            bottom: 6.0,
+                          ),
                           child: Text(
                             'Login ID',
                             style: GoogleFonts.plusJakartaSans(
@@ -725,7 +700,9 @@ class _LoginPageState extends State<LoginPage> {
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
                               color: _usernameFocusNode.hasFocus
-                                  ? const Color(0xFF1C64F2).withValues(alpha: 0.7)
+                                  ? const Color(
+                                      0xFF1C64F2,
+                                    ).withValues(alpha: 0.7)
                                   : Colors.transparent,
                               width: 1.2,
                             ),
@@ -769,7 +746,10 @@ class _LoginPageState extends State<LoginPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.only(left: 4.0, bottom: 6.0),
+                          padding: const EdgeInsets.only(
+                            left: 4.0,
+                            bottom: 6.0,
+                          ),
                           child: Text(
                             'Password',
                             style: GoogleFonts.plusJakartaSans(
@@ -787,7 +767,9 @@ class _LoginPageState extends State<LoginPage> {
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
                               color: _passwordFocusNode.hasFocus
-                                  ? const Color(0xFF1C64F2).withValues(alpha: 0.7)
+                                  ? const Color(
+                                      0xFF1C64F2,
+                                    ).withValues(alpha: 0.7)
                                   : Colors.transparent,
                               width: 1.2,
                             ),

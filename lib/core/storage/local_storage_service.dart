@@ -25,9 +25,23 @@ class LocalStorageService {
     return _prefs!;
   }
 
+  static const String keyHasRunBefore = 'key_has_run_before';
+
   static Future<void> init() async {
     try {
       _prefs = await SharedPreferences.getInstance();
+      final hasRunBefore = _prefs?.getBool(keyHasRunBefore) ?? false;
+      if (!hasRunBefore) {
+        // On iOS, Keychain (FlutterSecureStorage) persists across uninstall/reinstall,
+        // while SharedPreferences is wiped. Clear stale Keychain data on fresh installs
+        // (when prefs has no existing keys from a prior app version).
+        final hasExistingPrefs = _prefs?.getKeys().isNotEmpty ?? false;
+        if (!hasExistingPrefs) {
+          await _storage.deleteAll();
+        }
+        await _prefs?.setBool(keyHasRunBefore, true);
+      }
+
       final savedBaseUrl =
           _prefs?.getString(keyBaseUrl) ?? await _storage.read(key: keyBaseUrl);
       if (savedBaseUrl != null && savedBaseUrl.trim().isNotEmpty) {
